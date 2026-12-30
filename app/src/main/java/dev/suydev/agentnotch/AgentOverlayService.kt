@@ -125,7 +125,7 @@ class AgentOverlayService : Service(), NotchView.Listener {
         if (overlayAdded && view != null) return
         try {
             val dm = getSystemService(DisplayManager::class.java)
-            val display: Display = dm.getDisplay(DisplayManager.DISPLAY_DEFAULT) ?: return
+            val display: Display = dm.getDisplay(Display.DEFAULT_DISPLAY) ?: return
             val wc = createDisplayContext(display).createWindowContext(WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY, null)
             val wm = wc.getSystemService(WindowManager::class.java)
             val params = WindowManager.LayoutParams(
