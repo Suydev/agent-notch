@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Agent Notch</string>
+    <string name="service_channel">Agent Notch service</string>
+    <string name="alert_channel">Agent alerts</string>
+</resources>

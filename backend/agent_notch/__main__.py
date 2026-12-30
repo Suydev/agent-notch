@@ -1,0 +1,91 @@
+"""Entry point: python3 -m agent_notch (run inside Ubuntu proot)."""
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import signal
+import sys
+
+from aiohttp import web
+
+from .claude import ClaudeAdapter
+from .config import Config
+from .http_api import create_app
+from .hub import Hub
+from .models import now_ms
+from .notify import Notifier
+from .opencode import OpenCodeAdapter
+from .reducer import Reducer, SIGNIFICANT
+from .store import Store
+
+log = logging.getLogger("agent_notch")
+
+
+async def amain() -> None:
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    config = Config.from_env()
+    config.state_dir.mkdir(parents=True, exist_ok=True)
+    store = Store(config.db_path)
+    reducer = Reducer(boot_id=store.get_meta("boot_id") or None)
+    store.set_meta("boot_id", reducer.state.boot_id)
+    hub = Hub(max_hz=config.snapshot_hz)
+    hub.snapshot_provider = reducer.snapshot
+    acks = store.load_acks()
+
+    def apply_event(event: dict) -> bool:
+        changed = reducer.apply(event)
+        if changed:
+            aid = (event.get("data") or {}).get("agentId")
+            if aid and aid in acks:
+                reducer.set_ack_from_store(aid, acks[aid])
+            if event.get("type") in SIGNIFICANT and reducer.history:
+                last = reducer.history[-1]
+                store.add_history(reducer.revision, last["ts"], last["type"], last.get("agentId"),
+                                  json.dumps(last.get("data") or {}, separators=(",", ":"))[:4000])
+            hub.notify()
+        return changed
+
+    claude = ClaudeAdapter(config, reducer, apply_event)
+    opencode = OpenCodeAdapter(config, reducer, apply_event)
+    notifier = Notifier(config, reducer, hub)
+    app = create_app(config, reducer, hub, store, claude, apply_event)
+
+    runner = web.AppRunner(app, access_log=None)
+    await runner.setup()
+    site = web.TCPSite(runner, config.host, config.port)
+    await site.start()
+    log.info("bridge listening on http://%s:%d (state %s)", config.host, config.port, config.state_dir)
+
+    tasks = [
+        asyncio.create_task(hub.flush_loop()),
+        asyncio.create_task(notifier.run()),
+        asyncio.create_task(claude.run()),
+        asyncio.create_task(opencode.run()),
+    ]
+    stop = asyncio.Event()
+    loop = asyncio.get_running_loop()
+    for sig in (signal.SIGINT, signal.SIGTERM):
+        try:
+            loop.add_signal_handler(sig, stop.set)
+        except NotImplementedError:
+            pass
+    try:
+        await stop.wait()
+    finally:
+        for t in tasks:
+            t.cancel()
+        await opencode.close()
+        await runner.cleanup()
+        store.close()
+
+
+def main() -> None:
+    try:
+        asyncio.run(amain())
+    except KeyboardInterrupt:
+        pass
+
+
+if __name__ == "__main__":
+    main()

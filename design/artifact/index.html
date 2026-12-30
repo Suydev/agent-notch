@@ -1,0 +1,232 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Agent Notch — interactive design prototype</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='9' fill='%230b0e13'/%3E%3Cpath d='M9 20v-6M13 22V10M17 21v-7M21 23V9' stroke='%2330d158' stroke-width='2.4' stroke-linecap='round'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="app.css">
+<link rel="stylesheet" href="vendor/charles-liquid-glass/frost.css">
+</head>
+<body>
+<div class="ambient" aria-hidden="true"></div>
+
+<header class="masthead">
+  <div class="brand">
+    <div class="brand-mark" aria-hidden="true"><i></i><i></i><i></i><i></i></div>
+    <div>
+      <p class="eyebrow">ANDROID OVERLAY · UBUNTU BRIDGE</p>
+      <h1>Agent Notch</h1>
+    </div>
+  </div>
+  <div class="controls-stack">
+    <div class="controls" role="group" aria-label="Preview state">
+      <button class="chip" data-state="green" type="button"><i></i>Green</button>
+      <button class="chip" data-state="attention" type="button"><i></i>Steady yellow</button>
+      <button class="chip is-active" data-state="waiting" type="button"><i></i>Blinking yellow</button>
+      <button class="chip" data-state="error" type="button"><i></i>Red</button>
+      <button class="chip" data-state="offline" type="button"><i></i>Offline</button>
+    </div>
+    <div class="size-row">
+      <span class="caps size-label">NOTCH SIZE</span>
+      <div class="segmented" role="group" aria-label="Notch size">
+        <button type="button" data-size="compact">Compact</button>
+        <button type="button" data-size="regular" class="is-active">Regular</button>
+        <button type="button" data-size="large">Large</button>
+      </div>
+      <span class="size-readout" id="sizeReadout" aria-live="polite">100%</span>
+    </div>
+    <div class="size-row">
+      <span class="caps size-label">SESSIONS</span>
+      <div class="segmented" role="group" aria-label="Session count">
+        <button type="button" data-load="3" class="is-active">3</button>
+        <button type="button" data-load="10">10</button>
+        <button type="button" data-load="0">Empty</button>
+      </div>
+    </div>
+  </div>
+</header>
+
+<main>
+  <section class="hero">
+    <div class="device" id="device">
+      <div class="stage" id="stage">
+        <img class="screen" src="source-screenshot.png" alt="Tablet screen running OpenCode inside Ubuntu on Termux">
+        <div class="snap-edge top" aria-hidden="true"></div>
+        <div class="snap-edge bottom" aria-hidden="true"></div>
+        <div class="snap-edge left" aria-hidden="true"></div>
+        <div class="snap-edge right" aria-hidden="true"></div>
+        <div class="surface expanded" id="surface" data-state="waiting" data-edge="top">
+          <button class="surface-head" id="surfaceHead" type="button" aria-expanded="true" aria-controls="panelBody">
+            <span class="count" id="count">3</span>
+            <span class="head-text">
+              <span class="caps">AGENTS</span>
+              <span class="sub" id="sub">1 waiting on you</span>
+            </span>
+            <span class="signal" id="signal" aria-hidden="true"></span>
+            <span class="chevron" aria-hidden="true"><svg viewBox="0 0 24 24" width="100%" height="100%" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M5 15l7-7 7 7"/></svg></span>
+          </button>
+
+          <div class="panel-body" id="panelBody">
+            <div class="rows-scroll" id="rowsScroll">
+            <div class="rows" id="rows">
+              <article class="row row-1" id="row1">
+                <span class="node ok" aria-hidden="true"></span>
+                <span class="src-logo claude" data-logo="claude" aria-hidden="true"></span>
+                <div class="row-head">
+                  <span class="title">Claude Code</span>
+                  <span class="session">one-bolt-left-b2</span>
+                  <span class="model">deepseek-v4.1</span>
+                </div>
+                <p class="prompt">Fix the camera solve and verify renders</p>
+                <p class="status">
+                  <span class="pulse ok" aria-hidden="true"><i></i><i></i><i></i></span>
+                  <b class="ok">Thinking</b>
+                  <span class="detail">Checking the camera solve against the wall-top landmarks…</span>
+                </p>
+                <p class="caps sublabel">SUBAGENTS · 2</p>
+                <div class="subline s1">
+                  <span class="tree">├─</span><code class="agent">agent-a8cc00d</code><b class="ok">Bash</b>
+                  <span class="detail">Running camera-solve checks</span><span class="elapsed">1m 12s</span>
+                </div>
+                <div class="subline s2">
+                  <span class="tree">└─</span><code class="agent">agent-af233d</code><b class="ok">Thinking</b>
+                  <span class="detail">Matching wall-top landmarks</span><span class="elapsed">42s</span>
+                </div>
+              </article>
+
+              <article class="row row-2" id="row2">
+                <span class="node ok" aria-hidden="true"></span>
+                <span class="src-logo opencode" data-logo="opencode" aria-hidden="true"></span>
+                <div class="row-head">
+                  <span class="title">OpenCode</span>
+                  <span class="session">Agent Notch bridge</span>
+                  <span class="model">glm-5.3</span>
+                </div>
+                <p class="prompt">Build the Termux bridge for the notch app</p>
+                <p class="status">
+                  <span class="pulse ok" aria-hidden="true"><i></i><i></i><i></i></span>
+                  <b class="ok">Running tool</b>
+                  <code class="tool">Bash</code>
+                  <span class="detail">python3 tools/test_bridge.py</span>
+                </p>
+                <div class="subline s1">
+                  <span class="tree">└─</span><code class="agent">agent-c41f9e2</code><b class="ok">thinking</b>
+                  <span class="detail">one subagent</span>
+                </div>
+              </article>
+
+              <article class="row row-3" id="row3" data-mode="waiting">
+                <span class="node" id="node3" aria-hidden="true"></span>
+                <span class="src-logo opencode" data-logo="opencode" aria-hidden="true"></span>
+                <div class="row-head">
+                  <span class="title">OpenCode</span>
+                  <span class="session">YouTube Short transcript</span>
+                  <span class="model">kimi-k3</span>
+                </div>
+                <p class="prompt">Attach the Blood browser MCP globally</p>
+                <div class="state-block">
+                  <div class="state-copy">
+                    <p class="state-title" id="stateTitle">Waiting for your approval</p>
+                    <p class="state-detail" id="stateDetail">Bash  ·  git push origin main</p>
+                  </div>
+                  <button class="action" id="actionBtn" type="button">Review</button>
+                </div>
+              </article>
+            </div>
+            <div class="empty-state" id="emptyState" hidden>
+              <span class="empty-mark" aria-hidden="true"><i></i><i></i><i></i><i></i></span>
+              <p class="empty-title">No agents running</p>
+              <p class="empty-copy">Start Claude Code or OpenCode inside Ubuntu. Sessions appear here the moment they begin.</p>
+            </div>
+            </div>
+            <div class="offline-banner" id="offlineBanner">
+              <p class="state-title">Bridge offline</p>
+              <p class="state-detail">127.0.0.1:49376  ·  retrying</p>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="stage-caption">
+      <p><b>Drag</b> anywhere and release near an edge to snap — sideways left/right, upside-down bottom. <b>Pinch with two fingers</b> to resize. <b>Tap</b> to open or close. <b>Review</b> clears the waiting row to green.</p>
+      <div class="caption-actions">
+        <button class="ghost" id="replayBtn" type="button">Replay open / close</button>
+        <button class="ghost" id="toggleBtn" type="button">Collapse</button>
+      </div>
+    </div>
+  </section>
+
+  <section class="glass-lab" aria-label="Glass materials">
+    <div class="lab-head">
+      <p class="caps">GLASS MATERIALS · FROM GITHUB</p>
+      <h2>Liquid glass for the lens. Frost veil for the live panel.</h2>
+      <p>Vendored from <a href="https://github.com/LemonFace0309/charles-skills" target="_blank" rel="noopener">LemonFace0309/charles-skills</a> (MIT). The WebGL crystal tile bends the real board under it; the frost card and the rim, lips and blur on the notch above use the kit's measured frost formula.</p>
+    </div>
+    <div class="lab-grid">
+      <article class="lab-item">
+        <div class="lab-stage liquid-stage" data-glass="crystal" data-glass-mode="drag" data-glass-size="196" data-glass-at="0.68,0.5">
+          <img data-glass-layer src="agent-notch-states.png" alt="Agent Notch state board under a clear crystal liquid glass tile">
+        </div>
+        <div class="lab-meta"><span class="caps">LIQUID GLASS · WEBGL 2</span><p>Clear crystal. Drag the tile: press, lift, tilt and landing squash use the kit's measured values.</p></div>
+      </article>
+      <article class="lab-item">
+        <div class="lab-stage frost-stage">
+          <div class="frost-card liquid-frost">
+            <p class="caps">FROST VEIL</p>
+            <h3>Live text stays crisp.</h3>
+            <p>4.1% blur, white rim, two inner lips, two soft shadows — measured from <code>frost.css</code>.</p>
+          </div>
+        </div>
+        <div class="lab-meta"><span class="caps">FROSTED GLASS · CSS</span><p>Backdrop-filter over live UI. The notch slab uses the same rim, lips and blur formula.</p></div>
+      </article>
+    </div>
+  </section>
+
+  <section class="notes" aria-label="Design notes">
+    <article>
+      <p class="caps">DIRECTION</p>
+      <h2>One surface, wherever it lives.</h2>
+      <p>The notch is a compact signal tab. Drag it anywhere; near an edge it becomes that edge — top, bottom, left or right. Expanded, the same surface grows inward from wherever it sits.</p>
+      <ul>
+        <li>Top and bottom stay horizontal; left and right turn sideways and read bottom-to-top.</li>
+        <li>Agents sit on one signal spine; subagents are a tree, not nested boxes.</li>
+        <li>Size: presets <b>Compact · Regular · Large</b> or <b>pinch with two fingers</b> (72–136%).</li>
+        <li>Claude and OpenCode logos lead each row. 10 sessions switch to compact scrollable rows; 0 shows an empty state.</li>
+      </ul>
+    </article>
+    <article>
+      <p class="caps">MOTION</p>
+      <h2>Fast, interruptible, meaningful.</h2>
+      <dl>
+        <div><dt>Open</dt><dd>340ms expo-out morph · glass sheen sweep · rows arrive 70ms apart</dd></div>
+        <div><dt>Close</dt><dd>200ms ease-in · rows leave in 100ms before the slab folds back</dd></div>
+        <div><dt>Drag</dt><dd>1:1 under the finger; snap within 78 stage px in 300ms</dd></div>
+        <div><dt>Pinch</dt><dd>Two pointers · live 72–136% scale · anchored on the edge</dd></div>
+        <div><dt>Waiting pulse</dt><dd>1.2s ease-in-out on the node and surface glow</dd></div>
+        <div><dt>Reduced motion</dt><dd>Fades only; pulse, sheen and waveform hold still</dd></div>
+      </dl>
+    </article>
+    <article>
+      <p class="caps">STATES</p>
+      <h2>Colour is never alone.</h2>
+      <p>Each state carries a label and a shape: waveform, pause bars, exclamation, dash. Priority: red › blinking yellow › steady yellow › green. Offline is separate.</p>
+      <div class="state-links">
+        <a href="agent-notch-collapsed.png" target="_blank" rel="noopener">Collapsed still</a>
+        <a href="agent-notch-expanded.png" target="_blank" rel="noopener">Expanded still</a>
+        <a href="agent-notch-states.png" target="_blank" rel="noopener">State board</a>
+      </div>
+    </article>
+  </section>
+
+  <footer>
+    <span>Static prototype on a real 2408 × 1720 screenshot captured via Shizuku / rish.</span>
+    <span>Direction: terminal-instrument · after charles-design-principles, charles-unslop, charles-ux-animation.</span>
+  </footer>
+</main>
+
+<script src="vendor/charles-liquid-glass/liquid-glass.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

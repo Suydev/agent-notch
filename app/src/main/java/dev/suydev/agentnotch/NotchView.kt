@@ -1,0 +1,749 @@
+package dev.suydev.agentnotch
+
+import android.animation.ValueAnimator
+import android.content.Context
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.LinearGradient
+import android.graphics.Paint
+import android.graphics.Path
+import android.graphics.RectF
+import android.graphics.Shader
+import android.graphics.Typeface
+import android.graphics.drawable.Drawable
+import android.os.Build
+import android.view.Gravity
+import android.view.MotionEvent
+import android.view.ScaleGestureDetector
+import android.view.View
+import android.view.WindowManager
+import android.view.animation.DecelerateInterpolator
+import android.widget.Toast
+import androidx.core.content.ContextCompat
+import kotlin.math.abs
+import kotlin.math.hypot
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.roundToInt
+
+class NotchView(context: Context) : View(context) {
+    interface Listener {
+        fun onOpenAgent(agent: Agent)
+        fun onCloseNotch()
+    }
+
+    var listener: Listener? = null
+    private val prefs = AppPrefs(context)
+    private val density = resources.displayMetrics.density
+    private fun dp(v: Float): Float = v * density
+
+    private var snapshot: BridgeSnapshot? = null
+    private var connection: String = "offline"
+    private var expanded = false
+    private var progress = 0f
+    private var edge = prefs.edge
+    private var scale = prefs.scale
+    private var scrollOffset = 0f
+    private var animator: ValueAnimator? = null
+
+    private lateinit var wm: WindowManager
+    private lateinit var params: WindowManager.LayoutParams
+    private var anchorX = -1f
+    private var anchorY = -1f
+
+    private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val stroke = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
+    private val mono = Typeface.create("monospace", Typeface.BOLD)
+    private val sans = Typeface.create("sans-serif", Typeface.NORMAL)
+    private val bold = Typeface.create("sans-serif", Typeface.BOLD)
+
+    private val claudeIcon: Drawable? = ContextCompat.getDrawable(context, R.drawable.ic_claude)
+    private val opencodeIcon: Drawable? = ContextCompat.getDrawable(context, R.drawable.ic_opencode)
+
+    private val rowRects = mutableListOf<Pair<RectF, Agent>>()
+    private var listRect = RectF()
+    private var closeRect = RectF()
+    private var headerRect = RectF()
+    private var empty = false
+    private var maxScroll = 0f
+
+    // touch state
+    private var activeId = -1
+    private var downRawX = 0f
+    private var downRawY = 0f
+    private var lastX = 0f
+    private var lastY = 0f
+    private var downInList = false
+    private var dragging = false
+    private var scrolling = false
+    private var moved = false
+    private var tapCandidate = true
+    private val touchSlop = dp(6f)
+
+    private val scaleDetector = ScaleGestureDetector(context, object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
+        override fun onScale(detector: ScaleGestureDetector): Boolean {
+            if (expanded) return false
+            val next = (scale * detector.scaleFactor).coerceIn(0.72f, 1.36f)
+            if (abs(next - scale) > 0.002f) {
+                scale = next
+                prefs.scale = scale
+                tapCandidate = false
+                requestLayout()
+                invalidate()
+            }
+            return true
+        }
+    })
+
+    init {
+        isClickable = true
+        if (Build.VERSION.SDK_INT >= 31) {
+            // Subtle glass reflection; the heavy lifting is drawn in Canvas.
+            setLayerType(LAYER_TYPE_HARDWARE, null)
+        }
+    }
+
+    fun attach(windowManager: WindowManager, layoutParams: WindowManager.LayoutParams) {
+        wm = windowManager
+        params = layoutParams
+        if (anchorX < 0f || anchorY < 0f) {
+            anchorX = (screenWidth() / 2).toFloat()
+            anchorY = (screenHeight() / 2).toFloat()
+        }
+        post { placeInitial() }
+    }
+
+    fun updateState(next: BridgeSnapshot?, nextConnection: String) {
+        val changed = next?.revision != snapshot?.revision || nextConnection != connection
+        snapshot = next
+        connection = nextConnection
+        if (changed) {
+            clampScroll()
+            invalidate()
+        }
+    }
+
+    fun setExpanded(next: Boolean) {
+        if (expanded == next) return
+        expanded = next
+        animator?.cancel()
+        val from = progress
+        val to = if (next) 1f else 0f
+        animator = ValueAnimator.ofFloat(from, to).apply {
+            duration = if (next) 320L else 220L
+            interpolator = DecelerateInterpolator(if (next) 2.2f else 1.6f)
+            addUpdateListener {
+                progress = it.animatedValue as Float
+                requestLayout()
+                invalidate()
+            }
+            start()
+        }
+        if (!next) scrollOffset = 0f
+        invalidate()
+    }
+
+    // ── sizing ────────────────────────────────────────────────────
+    private fun screenWidth(): Int {
+        return if (Build.VERSION.SDK_INT >= 30) {
+            wm.currentWindowMetrics.bounds.width()
+        } else resources.displayMetrics.widthPixels
+    }
+
+    private fun screenHeight(): Int {
+        return if (Build.VERSION.SDK_INT >= 30) {
+            wm.currentWindowMetrics.bounds.height()
+        } else resources.displayMetrics.heightPixels
+    }
+
+    private fun topInset(): Int {
+        val id = resources.getIdentifier("status_bar_height", "dimen", "android")
+        return if (id > 0) resources.getDimensionPixelSize(id) else dp(24f).toInt()
+    }
+
+    private fun bottomInset(): Int {
+        val id = resources.getIdentifier("navigation_bar_height", "dimen", "android")
+        return if (id > 0) resources.getDimensionPixelSize(id) else 0
+    }
+
+    private fun collapsedW(): Float = (if (edge == "left" || edge == "right") 44f else 196f) * density * scale
+    private fun collapsedH(): Float = (if (edge == "left" || edge == "right") 196f else 44f) * density * scale
+    private fun panelW(): Float = min(screenWidth() - dp(20f), 420f * density) * min(scale, 1.15f)
+    private fun panelH(): Float = min(screenHeight() - dp(90f), 420f * density) * min(scale, 1.15f)
+
+    private fun curW(): Float = collapsedW() + (panelW() - collapsedW()) * progress
+    private fun curH(): Float = collapsedH() + (panelH() - collapsedH()) * progress
+
+    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        setMeasuredDimension(curW().roundToInt().coerceAtLeast(1), curH().roundToInt().coerceAtLeast(1))
+    }
+
+    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+        super.onSizeChanged(w, h, oldw, oldh)
+        if (::wm.isInitialized) post { applyAnchor() }
+    }
+
+    private fun placeInitial() {
+        val sw = screenWidth(); val sh = screenHeight()
+        if (prefs.posX >= 0 && prefs.posY >= 0 && edge == "floating") {
+            anchorX = prefs.posX.toFloat(); anchorY = prefs.posY.toFloat()
+        } else if (edge == "left" || edge == "right") {
+            anchorY = if (prefs.posY >= 0) prefs.posY.toFloat() else sh / 2f
+        } else {
+            anchorX = if (prefs.posX >= 0) prefs.posX.toFloat() else sw / 2f
+        }
+        applyAnchor()
+    }
+
+    private fun applyAnchor() {
+        if (!::wm.isInitialized || !::params.isInitialized) return
+        val sw = screenWidth(); val sh = screenHeight()
+        val w = width.takeIf { it > 0 } ?: curW().roundToInt()
+        val h = height.takeIf { it > 0 } ?: curH().roundToInt()
+        val top = topInset(); val bottom = bottomInset()
+        val x: Int
+        val y: Int
+        when (edge) {
+            "top" -> { x = (anchorX - w / 2f).roundToInt().coerceIn(0, max(0, sw - w)); y = top }
+            "bottom" -> { x = (anchorX - w / 2f).roundToInt().coerceIn(0, max(0, sw - w)); y = max(top, sh - bottom - h) }
+            "left" -> { x = 0; y = (anchorY - h / 2f).roundToInt().coerceIn(top, max(top, sh - bottom - h)) }
+            "right" -> { x = max(0, sw - w); y = (anchorY - h / 2f).roundToInt().coerceIn(top, max(top, sh - bottom - h)) }
+            else -> {
+                x = (anchorX - w / 2f).roundToInt().coerceIn(0, max(0, sw - w))
+                y = (anchorY - h / 2f).roundToInt().coerceIn(top, max(top, sh - bottom - h))
+            }
+        }
+        if (params.x != x || params.y != y) {
+            params.x = x; params.y = y
+            try { wm.updateViewLayout(this, params) } catch (_: Exception) {}
+        }
+        if (edge == "floating") { prefs.posX = anchorX.toInt(); prefs.posY = anchorY.toInt() }
+        else if (edge == "left" || edge == "right") prefs.posY = anchorY.toInt()
+        else prefs.posX = anchorX.toInt()
+    }
+
+    private fun snapOrFloat() {
+        val sw = screenWidth().toFloat(); val sh = screenHeight().toFloat()
+        val cx = params.x + width / 2f
+        val cy = params.y + height / 2f
+        val top = topInset().toFloat(); val bottom = bottomInset().toFloat()
+        val dTop = cy - top; val dBottom = sh - bottom - cy; val dLeft = cx; val dRight = sw - cx
+        val threshold = dp(72f)
+        val nearest = listOf("top" to dTop, "bottom" to dBottom, "left" to dLeft, "right" to dRight)
+            .filter { it.second in 0f..threshold }.minByOrNull { it.second }?.first
+        if (nearest != null) {
+            edge = nearest
+            if (nearest == "top" || nearest == "bottom") anchorX = cx else anchorY = cy
+            prefs.edge = edge
+            animateToAnchor()
+        } else {
+            edge = "floating"
+            anchorX = cx; anchorY = cy
+            prefs.edge = edge
+            prefs.posX = cx.toInt(); prefs.posY = cy.toInt()
+        }
+        invalidate()
+    }
+
+    private fun animateToAnchor() {
+        val sw = screenWidth(); val sh = screenHeight()
+        val w = width; val h = height
+        val top = topInset(); val bottom = bottomInset()
+        val tx: Int; val ty: Int
+        when (edge) {
+            "top" -> { tx = (anchorX - w / 2f).roundToInt().coerceIn(0, max(0, sw - w)); ty = top }
+            "bottom" -> { tx = (anchorX - w / 2f).roundToInt().coerceIn(0, max(0, sw - w)); ty = max(top, sh - bottom - h) }
+            "left" -> { tx = 0; ty = (anchorY - h / 2f).roundToInt().coerceIn(top, max(top, sh - bottom - h)) }
+            "right" -> { tx = max(0, sw - w); ty = (anchorY - h / 2f).roundToInt().coerceIn(top, max(top, sh - bottom - h)) }
+            else -> return
+        }
+        val sx = params.x; val sy = params.y
+        ValueAnimator.ofFloat(0f, 1f).apply {
+            duration = 260L
+            interpolator = DecelerateInterpolator(2f)
+            addUpdateListener {
+                val t = it.animatedValue as Float
+                params.x = (sx + (tx - sx) * t).roundToInt()
+                params.y = (sy + (ty - sy) * t).roundToInt()
+                try { wm.updateViewLayout(this@NotchView, params) } catch (_: Exception) {}
+            }
+            start()
+        }
+    }
+
+    // ── touch ─────────────────────────────────────────────────────
+    override fun onTouchEvent(event: MotionEvent): Boolean {
+        scaleDetector.onTouchEvent(event)
+        if (scaleDetector.isInProgress) {
+            dragging = false; scrolling = false; tapCandidate = false
+            return true
+        }
+        when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                activeId = event.getPointerId(0)
+                downRawX = event.rawX; downRawY = event.rawY
+                lastX = event.rawX; lastY = event.rawY
+                moved = false; dragging = false; scrolling = false; tapCandidate = true
+                downInList = expanded && progress > 0.8f && listRect.contains(event.x, event.y)
+                return true
+            }
+            MotionEvent.ACTION_MOVE -> {
+                val idx = event.findPointerIndex(activeId)
+                if (idx < 0) return true
+                val rx = event.getX(idx) + (event.rawX - event.getX(idx)) // raw per-pointer via getRawX(index) unavailable; use average delta
+                val rawDx = event.rawX - lastX
+                val rawDy = event.rawY - lastY
+                val dx = rawDx; val dy = rawDy
+                if (!expanded) {
+                    if (!dragging && hypot(event.rawX - downRawX, event.rawY - downRawY) > touchSlop) {
+                        dragging = true; tapCandidate = false
+                        edge = "floating"; prefs.edge = edge
+                    }
+                    if (dragging) {
+                        val sw = screenWidth(); val sh = screenHeight()
+                        params.x = (params.x + dx).roundToInt().coerceIn(0, max(0, sw - width))
+                        params.y = (params.y + dy).roundToInt().coerceIn(topInset(), max(topInset(), sh - bottomInset() - height))
+                        try { wm.updateViewLayout(this, params) } catch (_: Exception) {}
+                        moved = true
+                    }
+                } else if (downInList) {
+                    if (!scrolling && abs(event.rawY - downRawY) > touchSlop) { scrolling = true; tapCandidate = false }
+                    if (scrolling) {
+                        scrollOffset = (scrollOffset - dy).coerceIn(0f, maxScroll)
+                        invalidate()
+                    }
+                } else if (hypot(event.rawX - downRawX, event.rawY - downRawY) > touchSlop) {
+                    tapCandidate = false
+                }
+                lastX = event.rawX; lastY = event.rawY
+                return true
+            }
+            MotionEvent.ACTION_POINTER_UP -> {
+                if (event.getPointerId(event.actionIndex) == activeId) {
+                    val newIndex = if (event.actionIndex == 0) 1 else 0
+                    if (newIndex < event.pointerCount) {
+                        activeId = event.getPointerId(newIndex)
+                        lastX = event.rawX; lastY = event.rawY
+                    }
+                }
+                return true
+            }
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                if (event.actionMasked == MotionEvent.ACTION_CANCEL) { dragging = false; scrolling = false; return true }
+                if (!expanded) {
+                    if (dragging) { snapOrFloat(); dragging = false }
+                    else if (tapCandidate) setExpanded(true)
+                } else if (tapCandidate && progress > 0.8f) {
+                    handleTap(event.x, event.y)
+                }
+                scrolling = false
+                return true
+            }
+        }
+        return super.onTouchEvent(event)
+    }
+
+    private fun handleTap(x: Float, y: Float) {
+        if (closeRect.contains(x, y)) { listener?.onCloseNotch(); return }
+        for ((rect, agent) in rowRects) {
+            if (rect.contains(x, y)) {
+                listener?.onOpenAgent(agent)
+                return
+            }
+        }
+        if (headerRect.contains(x, y)) setExpanded(false)
+    }
+
+    private fun clampScroll() {
+        val rows = snapshot?.agents ?: emptyList()
+        val content = rows.size * (dp(62f) + dp(8f)) - dp(8f)
+        maxScroll = max(0f, content - listRect.height())
+        scrollOffset = scrollOffset.coerceIn(0f, maxScroll)
+    }
+
+    // ── drawing helpers ───────────────────────────────────────────
+    private fun colorFor(overall: String): Triple<Int, Int, Int> = when (overall) {
+        "error" -> Triple(0xFFFF453A.toInt(), 0xFFFF9E94.toInt(), 0xFFFF453A.toInt())
+        "waiting" -> Triple(0xFFFFD60A.toInt(), 0xFFFFE58A.toInt(), 0xFFFFD60A.toInt())
+        "attention" -> Triple(0xFFFFD60A.toInt(), 0xFFFFE58A.toInt(), 0xFFFFD60A.toInt())
+        "offline" -> Triple(0xFF8E8E93.toInt(), 0xFFA1A1AA.toInt(), 0xFF8E8E93.toInt())
+        else -> Triple(0xFF30D158.toInt(), 0xFF7EE8BC.toInt(), 0xFF30D158.toInt())
+    }
+
+    private fun effectiveOverall(): String {
+        if (connection != "connected") return "offline"
+        val s = snapshot ?: return "offline"
+        if (s.agents.isEmpty()) return "green"
+        return s.overall
+    }
+
+    private fun setText(sizeDp: Float, color: Int, tf: Typeface, align: Paint.Align = Paint.Align.LEFT, monoFont: Boolean = false) {
+        paint.textSize = dp(sizeDp)
+        paint.color = color
+        paint.typeface = if (monoFont) mono else tf
+        paint.textAlign = align
+        paint.letterSpacing = 0f
+    }
+
+    private fun drawTextAt(canvas: Canvas, text: String, x: Float, cy: Float, sizeDp: Float, color: Int, tf: Typeface, align: Paint.Align = Paint.Align.LEFT, monoFont: Boolean = false) {
+        setText(sizeDp, color, tf, align, monoFont)
+        val fm = paint.fontMetrics
+        val baseline = cy - (fm.ascent + fm.descent) / 2f
+        canvas.drawText(text, x, baseline, paint)
+    }
+
+    private fun drawCaps(canvas: Canvas, text: String, x: Float, cy: Float, sizeDp: Float, color: Int) {
+        setText(sizeDp, color, bold, Paint.Align.LEFT, monoFont = true)
+        paint.letterSpacing = 0.12f
+        val fm = paint.fontMetrics
+        canvas.drawText(text, x, cy - (fm.ascent + fm.descent) / 2f, paint)
+        paint.letterSpacing = 0f
+    }
+
+    private fun ellipsize(text: String, maxWidth: Float, sizeDp: Float, tf: Typeface, monoFont: Boolean = false): String {
+        setText(sizeDp, Color.WHITE, tf, Paint.Align.LEFT, monoFont)
+        if (paint.measureText(text) <= maxWidth) return text
+        var end = text.length
+        while (end > 1 && paint.measureText(text.substring(0, end) + "…") > maxWidth) end--
+        return text.substring(0, end).trimEnd() + "…"
+    }
+
+    private fun drawGlass(canvas: Canvas, rect: RectF, radius: Float, attached: String?, tone: Int) {
+        // soft layered shadow
+        paint.shader = null
+        paint.style = Paint.Style.FILL
+        paint.color = 0x33000000
+        canvas.drawRoundRect(rect.left, rect.top + dp(6f), rect.right, rect.bottom + dp(8f), radius, radius, paint)
+        paint.color = 0x1F000000
+        canvas.drawRoundRect(rect.left - dp(2f), rect.top + dp(2f), rect.right + dp(2f), rect.bottom + dp(12f), radius, radius, paint)
+
+        // frosted body (measured frost formula, adapted for dark live UI)
+        val body = RectF(rect)
+        paint.color = 0xE60E131A.toInt()
+        val grad = LinearGradient(0f, body.top, 0f, body.bottom, 0xF21A1F28.toInt(), 0xF205070A.toInt(), Shader.TileMode.CLAMP)
+        paint.shader = grad
+        canvas.drawRoundRect(body, radius, radius, paint)
+        paint.shader = null
+
+        // attached side squared off
+        if (attached != null) {
+            paint.color = if (attached == "top") 0xF2121720.toInt() else if (attached == "bottom") 0xF205070A.toInt() else 0xF20C1118.toInt()
+            when (attached) {
+                "top" -> canvas.drawRect(body.left, body.top, body.right, body.top + radius, paint)
+                "bottom" -> canvas.drawRect(body.left, body.bottom - radius, body.right, body.bottom, paint)
+                "left" -> canvas.drawRect(body.left, body.top, body.left + radius, body.bottom, paint)
+                "right" -> canvas.drawRect(body.right - radius, body.top, body.right, body.bottom, paint)
+            }
+        }
+
+        // white rim + inner lips
+        stroke.color = 0x80FFFFFF.toInt(); stroke.strokeWidth = dp(1.1f); stroke.style = Paint.Style.STROKE
+        canvas.drawRoundRect(RectF(body.left + dp(0.6f), body.top + dp(0.6f), body.right - dp(0.6f), body.bottom - dp(0.6f)), radius - dp(0.6f), radius - dp(0.6f), stroke)
+        stroke.color = 0x38FFFFFF; stroke.strokeWidth = dp(1.6f)
+        canvas.drawLine(body.left + radius, body.top + dp(2.2f), body.right - radius, body.top + dp(2.2f), stroke)
+        stroke.color = 0x1FFFFFFF; stroke.strokeWidth = dp(2.2f)
+        canvas.drawLine(body.left + radius, body.bottom - dp(2.6f), body.right - radius, body.bottom - dp(2.6f), stroke)
+        if (attached != null) {
+            // hide rim on the attached edge
+            paint.shader = null; paint.style = Paint.Style.FILL
+            paint.color = 0xFF000000.toInt()
+            val cover = dp(2.5f)
+            when (attached) {
+                "top" -> canvas.drawRect(body.left - 1, body.top - 1, body.right + 1, body.top + cover, Paint().apply { color = 0x00000000 })
+                else -> {}
+            }
+        }
+        // status accent glow inside
+        paint.style = Paint.Style.FILL
+        paint.color = (tone and 0x00FFFFFF) or 0x22000000
+        canvas.drawRoundRect(RectF(body.left + dp(1.2f), body.top + dp(1.2f), body.right - dp(1.2f), body.top + dp(1.2f) + dp(2f)), dp(1f), dp(1f), paint)
+    }
+
+    private fun drawSignal(canvas: Canvas, cx: Float, cy: Float, overall: String, color: Int) {
+        paint.style = Paint.Style.FILL
+        paint.shader = null
+        when (overall) {
+            "green" -> {
+                val hs = listOf(7f, 16f, 11f, 20f)
+                var x = cx - dp(15f)
+                for (h in hs) {
+                    paint.color = color
+                    val top = cy - dp(h) / 2f; val bottom = cy + dp(h) / 2f
+                    canvas.drawRoundRect(x, top, x + dp(3f), bottom, dp(1.5f), dp(1.5f), paint)
+                    x += dp(7f)
+                }
+            }
+            "waiting" -> {
+                paint.color = color
+                canvas.drawRoundRect(cx - dp(6f), cy - dp(8f), cx - dp(2f), cy + dp(8f), dp(2f), dp(2f), paint)
+                canvas.drawRoundRect(cx + dp(2f), cy - dp(8f), cx + dp(6f), cy + dp(8f), dp(2f), dp(2f), paint)
+            }
+            "attention", "error" -> drawTextAt(canvas, "!", cx, cy, 19f, color, bold, Paint.Align.CENTER, monoFont = true)
+            else -> { paint.color = color; canvas.drawRoundRect(cx - dp(9f), cy - dp(2f), cx + dp(9f), cy + dp(2f), dp(2f), dp(2f), paint) }
+        }
+    }
+
+    private fun drawLogo(canvas: Canvas, agent: Agent, left: Float, cy: Float, size: Float) {
+        val d = if (agent.source == "opencode") opencodeIcon else claudeIcon
+        val s = size.roundToInt()
+        d?.setBounds(left.roundToInt(), (cy - s / 2f).roundToInt(), left.roundToInt() + s, (cy + s / 2f).roundToInt())
+        d?.draw(canvas)
+    }
+
+    private fun drawPulse(canvas: Canvas, x: Float, cy: Float, color: Int) {
+        paint.style = Paint.Style.FILL; paint.shader = null; paint.color = color
+        canvas.drawRoundRect(x, cy - dp(3f), x + dp(2.5f), cy + dp(3f), dp(1.2f), dp(1.2f), paint)
+        canvas.drawRoundRect(x + dp(4f), cy - dp(6.5f), x + dp(6.5f), cy + dp(6.5f), dp(1.2f), dp(1.2f), paint)
+        canvas.drawRoundRect(x + dp(8f), cy - dp(4f), x + dp(10.5f), cy + dp(4f), dp(1.2f), dp(1.2f), paint)
+    }
+
+    private fun drawNotch(canvas: Canvas, rect: RectF, overall: String) {
+        val (tone, toneTxt, _) = colorFor(overall)
+        val radius = min(rect.width(), rect.height()) / 2f
+        drawGlass(canvas, rect, radius, edge.takeIf { it != "floating" }, tone)
+        val s = snapshot
+        val count = if (s == null) "–" else s.agents.size.toString()
+        val sub = when {
+            connection != "connected" -> "bridge offline"
+            s == null -> "connecting…"
+            s.agents.isEmpty() -> "no agents running"
+            else -> buildSummary(s)
+        }
+        val vertical = edge == "left" || edge == "right"
+        if (vertical) {
+            canvas.save()
+            canvas.rotate(if (edge == "left") -90f else 90f, rect.centerX(), rect.centerY())
+            val w = rect.height(); val h = rect.width()
+            val rr = RectF(rect.centerX() - w / 2f, rect.centerY() - h / 2f, rect.centerX() + w / 2f, rect.centerY() + h / 2f)
+            drawNotchContent(canvas, rr, count, sub, overall, tone, toneTxt, showSignal = true)
+            canvas.restore()
+        } else {
+            drawNotchContent(canvas, rect, count, sub, overall, tone, toneTxt, showSignal = true)
+        }
+    }
+
+    private fun buildSummary(s: BridgeSnapshot): String {
+        val working = s.agents.count { it.isActive }
+        val waiting = s.agents.count { it.isWaiting }
+        val errors = s.agents.count { it.isError }
+        val soft = s.agents.count { it.isSoft }
+        val done = s.agents.count { it.state == "done" || it.state == "idle" } - soft
+        return buildString {
+            if (errors > 0) append("$errors error${if (errors > 1) "s" else ""} · ")
+            if (waiting > 0) append("$waiting waiting · ")
+            if (soft > 0) append("$soft done · ")
+            append("$working running")
+        }.removeSuffix(" · ")
+    }
+
+    private fun drawNotchContent(canvas: Canvas, rect: RectF, count: String, sub: String, overall: String, tone: Int, toneTxt: Int, showSignal: Boolean) {
+        val cy = rect.centerY()
+        val countSize = 24f * scale.coerceIn(0.8f, 1.2f)
+        setText(countSize, 0xFFF5F5F7.toInt(), bold)
+        val cw = paint.measureText(count)
+        val left = rect.left + dp(14f)
+        drawTextAt(canvas, count, left, cy - dp(1f), countSize, 0xFFF5F5F7.toInt(), bold)
+        val lx = left + cw + dp(8f)
+        val maxTextW = rect.right - dp(34f) - lx
+        drawCaps(canvas, "AGENTS", lx, cy - dp(7f), 8f, 0xFF6E6E78.toInt())
+        drawTextAt(canvas, ellipsize(sub, maxTextW, 10.5f, sans), lx, cy + dp(7f), 10.5f, toneTxt, sans)
+        if (showSignal) drawSignal(canvas, rect.right - dp(20f), cy, overall, tone)
+    }
+
+    private fun drawPanel(canvas: Canvas, rect: RectF, overall: String) {
+        val (tone, toneTxt, _) = colorFor(overall)
+        val radius = dp(20f)
+        drawGlass(canvas, rect, radius, edge.takeIf { it != "floating" }, tone)
+        val s = snapshot
+        val headerH = dp(54f)
+        headerRect.set(rect.left, rect.top, rect.right, rect.top + headerH)
+        val cy = rect.top + headerH / 2f
+        val count = if (s == null) "–" else s.agents.size.toString()
+        val left = rect.left + dp(16f)
+        setText(24f, 0xFFF5F5F7.toInt(), bold)
+        val cw = paint.measureText(count)
+        drawTextAt(canvas, count, left, cy - dp(1f), 24f, 0xFFF5F5F7.toInt(), bold)
+        val lx = left + cw + dp(10f)
+        val sub = when {
+            connection != "connected" -> "bridge offline"
+            s == null -> "connecting…"
+            s.agents.isEmpty() -> "no agents running"
+            else -> buildSummary(s)
+        }
+        drawCaps(canvas, "AGENTS", lx, cy - dp(8f), 8f, 0xFF6E6E78.toInt())
+        drawTextAt(canvas, ellipsize(sub, rect.right - dp(42f) - lx, 10.5f, sans), lx, cy + dp(8f), 10.5f, toneTxt, sans)
+        // chevron up
+        stroke.color = 0xFFA1A1AA.toInt(); stroke.strokeWidth = dp(1.8f); stroke.strokeCap = Paint.Cap.ROUND
+        val chx = rect.right - dp(22f)
+        canvas.drawLine(chx - dp(5f), cy + dp(2f), chx, cy - dp(4f), stroke)
+        canvas.drawLine(chx, cy - dp(4f), chx + dp(5f), cy + dp(2f), stroke)
+
+        listRect.set(rect.left + dp(10f), rect.top + headerH + dp(2f), rect.right - dp(10f), rect.bottom - dp(10f))
+        closeRect.setEmpty()
+        rowRects.clear()
+        val agents = s?.agents ?: emptyList()
+        empty = agents.isEmpty()
+        if (empty) {
+            drawEmpty(canvas, rect, overall, toneTxt)
+            return
+        }
+        val rowH = dp(62f); val gap = dp(8f)
+        val contentH = agents.size * (rowH + gap) - gap
+        maxScroll = max(0f, contentH - listRect.height())
+        scrollOffset = scrollOffset.coerceIn(0f, maxScroll)
+        val save = canvas.save()
+        canvas.clipRect(listRect)
+        for ((i, a) in agents.withIndex()) {
+            val top = listRect.top - scrollOffset + i * (rowH + gap)
+            if (top + rowH < listRect.top - 1 || top > listRect.bottom + 1) continue
+            val rr = RectF(listRect.left, top, listRect.right, top + rowH)
+            drawRow(canvas, rr, a, overall)
+            rowRects.add(rr to a)
+        }
+        canvas.restoreToCount(save)
+        // scroll fades (mask-like edges)
+        if (scrollOffset > 1f) {
+            paint.shader = LinearGradient(0f, listRect.top, 0f, listRect.top + dp(18f), 0xE60A0E14.toInt(), 0x000A0E14, Shader.TileMode.CLAMP)
+            canvas.drawRect(listRect.left, listRect.top, listRect.right, listRect.top + dp(18f), paint)
+            paint.shader = null
+        }
+        if (maxScroll - scrollOffset > 1f) {
+            paint.shader = LinearGradient(0f, listRect.bottom - dp(18f), 0f, listRect.bottom, 0x000A0E14, 0xE60A0E14.toInt(), Shader.TileMode.CLAMP)
+            canvas.drawRect(listRect.left, listRect.bottom - dp(18f), listRect.right, listRect.bottom, paint)
+            paint.shader = null
+        }
+    }
+
+    private fun drawEmpty(canvas: Canvas, rect: RectF, overall: String, toneTxt: Int) {
+        val cx = rect.centerX()
+        var cy = listRect.top + listRect.height() * 0.26f
+        // waveform mark
+        val hs = listOf(8f, 22f, 14f, 26f)
+        var x = cx - dp(20f)
+        for (h in hs) {
+            paint.color = 0x40FFFFFF
+            canvas.drawRoundRect(x, cy - dp(h) / 2f, x + dp(4f), cy + dp(h) / 2f, dp(2f), dp(2f), paint)
+            x += dp(10f)
+        }
+        cy += dp(34f)
+        drawTextAt(canvas, "No agents running", cx, cy, 15f, 0xFFF5F5F7.toInt(), bold, Paint.Align.CENTER)
+        cy += dp(20f)
+        setText(10.5f, 0xFFA1A1AA.toInt(), sans, Paint.Align.CENTER)
+        val lines = listOf("Start Claude Code or OpenCode inside Ubuntu.", "Sessions appear here the moment they begin.")
+        for (line in lines) {
+            drawTextAt(canvas, line, cx, cy, 10.5f, 0xFFA1A1AA.toInt(), sans, Paint.Align.CENTER)
+            cy += dp(15f)
+        }
+        cy += dp(18f)
+        val bw = dp(126f); val bh = dp(34f)
+        closeRect.set(cx - bw / 2f, cy - bh / 2f, cx + bw / 2f, cy + bh / 2f)
+        paint.style = Paint.Style.FILL; paint.shader = null; paint.color = 0x14FFFFFF
+        canvas.drawRoundRect(closeRect, bh / 2f, bh / 2f, paint)
+        stroke.color = 0x59FFFFFF; stroke.strokeWidth = dp(1f); stroke.style = Paint.Style.STROKE
+        canvas.drawRoundRect(closeRect, bh / 2f, bh / 2f, stroke)
+        drawTextAt(canvas, "Close notch", cx, cy - dp(1f), 11f, 0xFFF5F5F7.toInt(), bold, Paint.Align.CENTER)
+    }
+
+    private fun drawRow(canvas: Canvas, rr: RectF, a: Agent, overall: String) {
+        val dim = connection != "connected"
+        val waiting = a.isWaiting
+        val error = a.isError
+        val soft = a.isSoft
+        val rowTone = when {
+            error -> 0xFFFF453A.toInt()
+            waiting -> 0xFFFFD60A.toInt()
+            soft -> 0xFFFFD60A.toInt()
+            a.isActive -> 0xFF30D158.toInt()
+            else -> 0xFF30D158.toInt()
+        }
+        val rowToneTxt = when {
+            error -> 0xFFFF9E94.toInt()
+            waiting || soft -> 0xFFFFE58A.toInt()
+            else -> 0xFF7EE8BC.toInt()
+        }
+        paint.style = Paint.Style.FILL; paint.shader = null
+        paint.color = when {
+            waiting -> 0x26FFD60A
+            error -> 0x24FF453A
+            else -> 0x0FFFFFFF
+        }
+        canvas.drawRoundRect(rr, dp(13f), dp(13f), paint)
+        if (waiting || error) {
+            stroke.color = if (waiting) 0x55FFD60A else 0x55FF453A
+            stroke.strokeWidth = dp(1f); stroke.style = Paint.Style.STROKE
+            canvas.drawRoundRect(rr, dp(13f), dp(13f), stroke)
+        }
+        // node
+        paint.style = Paint.Style.FILL; paint.shader = null
+        paint.color = rowTone
+        val nx = rr.left + dp(12f); val ny = rr.top + dp(14f)
+        canvas.drawCircle(nx, ny, dp(3.6f), paint)
+        if (waiting) {
+            stroke.color = 0x99FFD60A.toInt(); stroke.strokeWidth = dp(1f); stroke.style = Paint.Style.STROKE
+            canvas.drawCircle(nx, ny, dp(6.4f), stroke)
+        }
+        // logo + title line
+        val logoLeft = rr.left + dp(23f)
+        drawLogo(canvas, a, logoLeft, ny, dp(15f))
+        val titleX = logoLeft + dp(21f)
+        drawTextAt(canvas, a.title, titleX, ny, 12.5f, if (dim) 0x99F5F5F7.toInt() else 0xFFF5F5F7.toInt(), bold)
+        setText(12.5f, 0xFFF5F5F7.toInt(), bold)
+        val titleW = paint.measureText(a.title)
+        val model = a.model.ifBlank { "" }
+        val modelW = if (model.isBlank()) 0f else { setText(9.5f, 0xFF6E6E78.toInt(), mono, Paint.Align.RIGHT, true); paint.measureText(model) }
+        if (model.isNotBlank()) drawTextAt(canvas, model, rr.right - dp(12f), ny, 9.5f, 0xFF6E6E78.toInt(), mono, Paint.Align.RIGHT, true)
+        val sessX = titleX + titleW + dp(7f)
+        val sessMax = rr.right - dp(12f) - modelW - dp(10f) - sessX
+        if (sessMax > dp(20f)) {
+            val label = a.displayName.ifBlank { a.sessionId.take(8) }
+            drawTextAt(canvas, ellipsize(label, sessMax, 10.5f, sans), sessX, ny + dp(0.5f), 10.5f, 0xFFA1A1AA.toInt(), sans)
+        }
+        // prompt
+        val promptY = rr.top + dp(34f)
+        drawTextAt(canvas, ellipsize(a.userPrompt.ifBlank { a.headline.ifBlank { "Waiting for prompt" } }, rr.width() - dp(24f), 12f, bold), rr.left + dp(12f), promptY, 12f, if (dim) 0x99F5F5F7.toInt() else 0xFFF5F5F7.toInt(), bold)
+        // status line
+        val statusY = rr.top + dp(50f)
+        val sx = rr.left + dp(12f)
+        val label: String
+        val detail: String
+        when {
+            error -> { label = "Error"; detail = a.headline.ifBlank { "Tool failed" } }
+            waiting -> { label = "Waiting for you"; detail = a.headline.ifBlank { "Approval needed" } }
+            soft -> { label = "Finished"; detail = a.headline.ifBlank { "Turn complete" } }
+            a.state == "tool" -> { label = "Running tool"; detail = (a.activity?.tool ?: "") + "  " + (a.activity?.preview ?: "") }
+            a.state == "thinking" || a.state == "working" -> { label = "Thinking"; detail = a.thinking.ifBlank { a.headline } }
+            else -> { label = "Idle"; detail = a.headline.ifBlank { "No active turn" } }
+        }
+        var dx = sx
+        if (a.isActive && !error && !waiting) {
+            drawPulse(canvas, sx, statusY, rowTone)
+            dx += dp(14f)
+        }
+        drawTextAt(canvas, label, dx, statusY, 10.5f, rowToneTxt, bold)
+        setText(10.5f, rowToneTxt, bold)
+        val lw = paint.measureText(label)
+        val detailX = dx + lw + dp(7f)
+        val avail = rr.right - dp(12f) - detailX
+        if (avail > dp(20f)) {
+            drawTextAt(canvas, ellipsize(detail, avail, 10.5f, sans), detailX, statusY, 10.5f, 0xFFA1A1AA.toInt(), sans)
+        }
+    }
+
+    override fun onDraw(canvas: Canvas) {
+        super.onDraw(canvas)
+        if (!::wm.isInitialized) return
+        val overall = effectiveOverall()
+        val w = width.toFloat(); val h = height.toFloat()
+        val rect = RectF(0f, 0f, w, h)
+        if (progress <= 0.02f) {
+            drawNotch(canvas, rect, overall)
+        } else if (progress >= 0.98f) {
+            drawPanel(canvas, rect, overall)
+        } else {
+            // morph: draw panel frame and cross-fade content
+            drawPanel(canvas, rect, overall)
+            paint.color = ((1f - progress).coerceIn(0f, 1f) * 180).toInt() shl 24
+            canvas.drawRoundRect(rect, dp(20f), dp(20f), paint)
+        }
+    }
+}
