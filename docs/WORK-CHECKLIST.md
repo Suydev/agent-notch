@@ -15,6 +15,8 @@ Update this file every build loop. A feature is DONE only when: code committed +
 - [x] Monid MCP connected in Termux OpenCode
 
 ## v0.4.0 — TODO (must ship together)
+- [x] List order: running agents at top, waiting/error next, finished/done at bottom (`a48215c`)
+- [x] Latency: transcript tail 0.25s, registry poll 1.0s (`72560d5`)
 - [ ] Inline expandable row details inside panel: current command/tool, last assistant message, thinking, user prompt, subagent tree, tokens, session cost; "Open" button launches Termux for that session
 - [ ] Swipe left = dismiss/ack with red reveal; swipe right = pin/unpin with green reveal; pinned rows first + persisted
 - [ ] Cost dashboard: Sarvam/model pricing researched via Monid free endpoints; Agents | Cost tabs; today / session / per-agent / per-model; daily budget
