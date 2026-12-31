@@ -509,7 +509,8 @@ class NotchView(context: Context) : View(context) {
 
     private fun drawNotch(canvas: Canvas, rect: RectF, overall: String) {
         val (tone, toneTxt, _) = colorFor(overall)
-        val radius = min(rect.width(), rect.height()) / 2f
+        // A notch is an edge-anchored tab with real corners and straight sides — not a pill.
+        val radius = if (edge == "floating") min(rect.width(), rect.height()) / 2f else dp(15f) * scale.coerceIn(0.85f, 1.15f)
         drawGlass(canvas, rect, radius, edge.takeIf { it != "floating" }, tone)
         val s = snapshot
         val count = if (s == null) "–" else s.agents.size.toString()
