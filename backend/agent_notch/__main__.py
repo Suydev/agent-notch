@@ -47,12 +47,16 @@ async def amain() -> None:
         return changed
 
     claude = ClaudeAdapter(config, reducer, apply_event)
-    opencode = OpenCodeAdapter(config, reducer, apply_event)
+    opencode = OpenCodeAdapter(config, reducer, apply_event, name="ubuntu", service_path=config.opencode_service,
+                               mode="ubuntu", include_recent_ms=0)
+    termux_opencode = OpenCodeAdapter(config, reducer, apply_event, name="termux", service_path=config.termux_opencode_service,
+                                      default_url="http://127.0.0.1:49374", mode="termux", include_recent_ms=120000)
+    opencode_adapters = {"ubuntu": opencode, "termux": termux_opencode}
     notifier = Notifier(config, reducer, hub)
     runner = None
     bound_port = 0
     for port in config.ports:
-        app = create_app(config, reducer, hub, store, claude, opencode, apply_event)
+        app = create_app(config, reducer, hub, store, claude, opencode_adapters, apply_event)
         candidate = web.AppRunner(app, access_log=None)
         try:
             await candidate.setup()
@@ -79,6 +83,7 @@ async def amain() -> None:
         asyncio.create_task(notifier.run()),
         asyncio.create_task(claude.run()),
         asyncio.create_task(opencode.run()),
+        asyncio.create_task(termux_opencode.run()),
     ]
     stop = asyncio.Event()
     loop = asyncio.get_running_loop()
@@ -93,6 +98,7 @@ async def amain() -> None:
         for t in tasks:
             t.cancel()
         await opencode.close()
+        await termux_opencode.close()
         await runner.cleanup()
         store.close()
 

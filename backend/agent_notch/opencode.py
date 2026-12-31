@@ -18,10 +18,18 @@ ACTIVE_STATES = {"working", "thinking", "tool"}
 
 
 class OpenCodeAdapter:
-    def __init__(self, config: Config, reducer, apply_event: Callable[[dict[str, Any]], bool]):
+    def __init__(self, config: Config, reducer, apply_event: Callable[[dict[str, Any]], bool],
+                 name: str = "ubuntu", service_path: Path | None = None, default_url: str = "",
+                 mode: str = "ubuntu", include_recent_ms: int = 0):
         self.config = config
         self.reducer = reducer
         self.apply_event = apply_event
+        self.name = name
+        self.service_path = service_path or config.opencode_service
+        self.default_url = default_url
+        self.mode = mode
+        self.include_recent_ms = include_recent_ms
+        self.source_key = f"opencode-{name}"
         self.session: aiohttp.ClientSession | None = None
         self.base: str = ""
         self.auth: str = ""
@@ -36,8 +44,8 @@ class OpenCodeAdapter:
     # ── service auth ───────────────────────────────────────────────
     def _read_service(self) -> bool:
         try:
-            data = json.loads(self.config.opencode_service.read_text())
-            url = str(data.get("url") or "").rstrip("/")
+            data = json.loads(self.service_path.read_text())
+            url = str(data.get("url") or self.default_url or "").rstrip("/")
             password = str(data.get("password") or "")
             if not url or not password:
                 return False
@@ -72,12 +80,20 @@ class OpenCodeAdapter:
         raise RuntimeError("opencode request failed")
 
     def _agent_id(self, sid: str) -> str:
-        return f"opencode:{sid}"
+        return f"opencode:{self.name}:{sid}"
 
     def _launch(self, sid: str, cwd: str) -> dict[str, Any]:
-        cwd = cwd or "/root"
+        cwd = cwd or ("/data/data/com.termux/files/home" if self.mode == "termux" else "/root")
+        if self.mode == "termux":
+            binary = "/data/data/com.termux/files/usr/bin/opencode"
+            return {
+                "source": "opencode", "sessionId": sid, "cwd": cwd, "runner": "termux",
+                "shellName": f"agent-notch-opencode-termux-{sid}", "termuxBinary": binary,
+                "args": ["--session", sid],
+                "resumeCommand": f"cd {shlex.quote(cwd)} && {binary} --session {shlex.quote(sid)}",
+            }
         return {
-            "source": "opencode", "sessionId": sid, "cwd": cwd,
+            "source": "opencode", "sessionId": sid, "cwd": cwd, "runner": "ubuntu",
             "shellName": f"agent-notch-opencode-{sid}",
             "ubuntuBinary": "/root/.opencode/bin/opencode",
             "args": ["--session", sid],
@@ -154,8 +170,9 @@ class OpenCodeAdapter:
             is_active = sid in active
             is_pending = sid in pending_sids
             # Historical sessions older than recent_ms are not resurrected as attention.
-            if not is_active and not is_pending and updated and now - updated > self.config.recent_ms:
-                continue
+            if not is_active and not is_pending:
+                if self.include_recent_ms <= 0 or (updated and now - updated > self.include_recent_ms):
+                    continue
             seen_sids.add(sid)
             model = s.get("model") or {}
             model_name = ""
@@ -234,10 +251,10 @@ class OpenCodeAdapter:
                 }})
         # Remove tracked OpenCode agents that disappeared from recent sessions.
         for a in list(self.reducer.agents.values()):
-            if a.source == "opencode" and a.session_id not in seen_sids:
+            if a.id.startswith(f"opencode:{self.name}:") and a.session_id not in seen_sids:
                 if a.state in ("done", "idle"):
                     self.apply_event({"type": "agent.remove", "at": now, "data": {"agentId": a.id}})
-        self.apply_event({"type": "source.status", "at": now, "data": {"source": "opencode", "status": "connected"}})
+        self.apply_event({"type": "source.status", "at": now, "data": {"source": self.source_key, "status": "connected"}})
 
     # ── SSE events ─────────────────────────────────────────────────
     def _dispatch(self, event: dict[str, Any]) -> None:
@@ -394,7 +411,7 @@ class OpenCodeAdapter:
                         raise RuntimeError("unauthorized")
                     resp.raise_for_status()
                     backoff = 0.5
-                    self.apply_event({"type": "source.status", "at": now_ms(), "data": {"source": "opencode", "status": "connected"}})
+                    self.apply_event({"type": "source.status", "at": now_ms(), "data": {"source": self.source_key, "status": "connected"}})
                     async for raw in resp.content:
                         line = raw.decode("utf-8", "replace").strip()
                         if not line or line.startswith(":") or not line.startswith("data:"):
@@ -412,7 +429,7 @@ class OpenCodeAdapter:
                 raise
             except Exception as exc:
                 self.apply_event({"type": "source.status", "at": now_ms(), "data": {
-                    "source": "opencode", "status": "degraded", "detail": type(exc).__name__,
+                    "source": self.source_key, "status": "degraded", "detail": type(exc).__name__,
                 }})
                 self._read_service()
                 await asyncio.sleep(backoff + random.random() * 0.3)
@@ -429,7 +446,7 @@ class OpenCodeAdapter:
                 await self.reconcile()
             except Exception:
                 self.apply_event({"type": "source.status", "at": now_ms(), "data": {
-                    "source": "opencode", "status": "degraded", "detail": "reconcile failed",
+                    "source": self.source_key, "status": "degraded", "detail": "reconcile failed",
                 }})
 
     async def run(self) -> None:
@@ -438,7 +455,7 @@ class OpenCodeAdapter:
             await self.reconcile()
         except Exception:
             self.apply_event({"type": "source.status", "at": now_ms(), "data": {
-                "source": "opencode", "status": "degraded", "detail": "initial reconcile failed",
+                "source": self.source_key, "status": "degraded", "detail": "initial reconcile failed",
             }})
         await asyncio.gather(self._sse_loop(), self._reconcile_loop())
 

@@ -34,6 +34,8 @@ data class Launch(
     val sessionId: String = "",
     val cwd: String = "",
     val shellName: String = "",
+    val runner: String = "ubuntu",
+    val termuxBinary: String = "",
     val ubuntuBinary: String = "",
     val args: List<String> = emptyList(),
     val resumeCommand: String = "",

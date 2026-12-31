@@ -20,7 +20,6 @@ class Reducer:
             self.state.boot_id = boot_id
         self.agents: dict[str, Agent] = {}
         self.sources: dict[str, SourceHealth] = {
-            "opencode": SourceHealth(status="offline"),
             "claude": SourceHealth(status="ok"),
         }
         self.history: deque[dict[str, Any]] = deque(maxlen=500)
@@ -48,10 +47,11 @@ class Reducer:
             })
 
     def _compute(self) -> None:
-        counts = {"total": len(self.agents), "working": 0, "waiting": 0, "error": 0,
+        visible = [a for a in self.agents.values() if not (a.state == "idle" and a.attention == "none")]
+        counts = {"total": len(visible), "working": 0, "waiting": 0, "error": 0,
                   "unviewedDone": 0, "idle": 0, "blocked": 0}
         overall = "green"
-        for a in self.agents.values():
+        for a in visible:
             if a.state in ("working", "thinking", "tool"):
                 counts["working"] += 1
             if a.state == "waiting" or a.attention == "blocked":
@@ -324,8 +324,9 @@ class Reducer:
 
     def snapshot(self) -> dict[str, Any]:
         priority = {"error": 0, "blocked": 1, "soft": 2, "none": 3}
+        visible = [a for a in self.agents.values() if not (a.state == "idle" and a.attention == "none")]
         agents = sorted(
-            self.agents.values(),
+            visible,
             key=lambda a: (
                 priority.get(a.attention, 3),
                 0 if a.state in ACTIVE_STATES else 1,

@@ -548,6 +548,16 @@ class NotchView(context: Context) : View(context) {
         }
     }
 
+    private fun formatElapsed(ms: Long): String {
+        if (ms <= 0L) return ""
+        val totalSec = ms / 1000L
+        return when {
+            totalSec < 60L -> "${totalSec}s"
+            totalSec < 3600L -> "${totalSec / 60}m ${totalSec % 60}s"
+            else -> "${totalSec / 3600}h ${(totalSec % 3600) / 60}m"
+        }
+    }
+
     private fun liveLabel(): String {
         if (connection == "connecting") return "CONNECTING"
         if (connection != "connected") return "OFFLINE"
@@ -564,7 +574,8 @@ class NotchView(context: Context) : View(context) {
         val soft = s.agents.count { it.isSoft }
         val badSources = s.sources.filter { it.value.status !in setOf("connected", "ok", "") }.keys
         if (errors == 0 && waiting == 0 && soft == 0 && badSources.isNotEmpty()) {
-            return badSources.joinToString(" · ") { if (it == "opencode") "OpenCode" else "Claude" } + " offline"
+            val labels = badSources.map { if (it.startsWith("opencode")) "OpenCode" else "Claude" }.distinct()
+            return labels.joinToString(" · ") + " offline"
         }
         return buildString {
             if (errors > 0) append("$errors error${if (errors > 1) "s" else ""} · ")
@@ -743,8 +754,15 @@ class NotchView(context: Context) : View(context) {
         val model = a.model.ifBlank { "" }
         val modelW = if (model.isBlank()) 0f else { setText(9.5f, 0xFF6E6E78.toInt(), mono, Paint.Align.RIGHT, true); paint.measureText(model) }
         if (model.isNotBlank()) drawTextAt(canvas, model, rr.right - dp(12f), ny, 9.5f, 0xFF6E6E78.toInt(), mono, Paint.Align.RIGHT, true)
+        val elapsedMs = when {
+            waiting || soft || error -> (a.completedAt ?: a.updatedAt) - a.startedAt
+            else -> System.currentTimeMillis() - a.startedAt
+        }
+        val elapsed = formatElapsed(elapsedMs)
+        val elapsedW = if (elapsed.isBlank()) 0f else { setText(8.5f, 0xFF6E6E78.toInt(), mono, Paint.Align.RIGHT, true); paint.measureText(elapsed) }
+        if (elapsed.isNotBlank()) drawTextAt(canvas, elapsed, rr.right - dp(12f) - modelW - dp(9f), ny, 8.5f, 0xFF6E6E78.toInt(), mono, Paint.Align.RIGHT, true)
         val sessX = titleX + titleW + dp(7f)
-        val sessMax = rr.right - dp(12f) - modelW - dp(10f) - sessX
+        val sessMax = rr.right - dp(12f) - modelW - elapsedW - dp(16f) - sessX
         if (sessMax > dp(20f)) {
             val label = a.displayName.ifBlank { a.sessionId.take(8) }
             drawTextAt(canvas, ellipsize(label, sessMax, 10.5f, sans), sessX, ny + dp(0.5f), 10.5f, 0xFFA1A1AA.toInt(), sans)

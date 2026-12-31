@@ -32,6 +32,7 @@ class Config:
     port: int = 49376
     state_dir: Path = Path("/root/.local/state/agent-notch")
     opencode_service: Path = Path("/root/.local/state/opencode/service.json")
+    termux_opencode_service: Path = Path("/data/data/com.termux/files/home/.config/opencode/service.json")
     claude_dir: Path = Path("/root/.claude")
     projects_dir: Path = Path("/root/.claude/projects")
     termux_notify: Path = Path("/data/data/com.termux/files/usr/bin/termux-notification")
@@ -51,6 +52,7 @@ class Config:
             port=int(os.environ.get("AGENT_NOTCH_PORT", "49376")),
             state_dir=state,
             opencode_service=Path(os.environ.get("AGENT_NOTCH_OPENCODE_SERVICE", "/root/.local/state/opencode/service.json")),
+            termux_opencode_service=Path(os.environ.get("AGENT_NOTCH_TERMUX_OPENCODE_SERVICE", "/data/data/com.termux/files/home/.config/opencode/service.json")),
             claude_dir=Path(os.environ.get("AGENT_NOTCH_CLAUDE_DIR", "/root/.claude")),
             projects_dir=Path(os.environ.get("AGENT_NOTCH_PROJECTS_DIR", "/root/.claude/projects")),
             termux_notify=Path(os.environ.get("AGENT_NOTCH_TERMUX_NOTIFY", "/data/data/com.termux/files/usr/bin/termux-notification")),

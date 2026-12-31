@@ -47,7 +47,7 @@ def create_app(
     hub: Hub,
     store: Store,
     claude_adapter: Any,
-    opencode_adapter: Any,
+    opencode_adapters: dict[str, Any],
     apply_event: Callable[[dict[str, Any]], bool],
 ) -> web.Application:
     app = web.Application(client_max_size=1024 * 1024)
@@ -140,14 +140,16 @@ def create_app(
         data = await _read_json(request)
         agent_id = str(data.get("agentId") or "")
         action = str(data.get("action") or "")
-        if not agent_id.startswith("opencode:"):
+        parts = agent_id.split(":", 2)
+        if len(parts) != 3 or parts[0] != "opencode" or parts[1] not in opencode_adapters:
             return web.json_response({"ok": False, "error": "Direct control is available for OpenCode; use Termux for Claude Code"}, status=409)
-        sid = agent_id.split(":", 1)[1]
+        adapter = opencode_adapters[parts[1]]
+        sid = parts[2]
         if action == "interrupt":
-            ok = await opencode_adapter.interrupt(sid)
+            ok = await adapter.interrupt(sid)
         elif action == "permission":
             decision = str(data.get("decision") or "once")
-            ok = await opencode_adapter.reply_permission(sid, decision)
+            ok = await adapter.reply_permission(sid, decision)
         else:
             return web.json_response({"ok": False, "error": "unknown action"}, status=400)
         return web.json_response({"ok": ok, "action": action, "agentId": agent_id}, status=200 if ok else 502)

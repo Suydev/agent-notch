@@ -73,17 +73,23 @@ object TermuxLauncher {
             openTermux(context)
             return "Opened Termux — grant “Run commands in Termux environment” to resume automatically"
         }
-        val cwd = launch.cwd.ifBlank { "/root" }
-        val args = mutableListOf("login", "--work-dir", cwd, "ubuntu", "--", launch.ubuntuBinary)
-        args.addAll(launch.args)
+        val cwd = launch.cwd.ifBlank { if (launch.runner == "termux") TERMUX_HOME else "/root" }
+        val termuxNative = launch.runner == "termux"
+        val args = if (termuxNative) {
+            launch.args.toMutableList()
+        } else {
+            mutableListOf("login", "--work-dir", cwd, "ubuntu", "--", launch.ubuntuBinary).apply { addAll(launch.args) }
+        }
+        val commandPath = if (termuxNative) launch.termuxBinary.ifBlank { "/data/data/com.termux/files/usr/bin/opencode" } else PROOT_DISTRO
+        val workDir = if (termuxNative) cwd else TERMUX_HOME
         val shellName = launch.shellName.ifBlank {
             "agent-notch-${launch.source}-${launch.sessionId}"
         }
         val intent = Intent("com.termux.RUN_COMMAND").apply {
             setClassName(TERMUX_PKG, "com.termux.app.RunCommandService")
-            putExtra("com.termux.RUN_COMMAND_PATH", PROOT_DISTRO)
+            putExtra("com.termux.RUN_COMMAND_PATH", commandPath)
             putExtra("com.termux.RUN_COMMAND_ARGUMENTS", args.toTypedArray())
-            putExtra("com.termux.RUN_COMMAND_WORKDIR", TERMUX_HOME)
+            putExtra("com.termux.RUN_COMMAND_WORKDIR", workDir)
             putExtra("com.termux.RUN_COMMAND_BACKGROUND", false)
             putExtra("com.termux.RUN_COMMAND_SESSION_ACTION", "2")
             putExtra("com.termux.RUN_COMMAND_SHELL_NAME", shellName)
