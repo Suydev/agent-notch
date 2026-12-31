@@ -171,7 +171,7 @@ class OpenCodeAdapter:
             state = None
             if existing is None:
                 state = "working" if is_active else "idle"
-            elif is_active and existing.state in ("idle", "done"):
+            elif is_active and existing.state in ("idle", "done", "error"):
                 state = "working"
             elif not is_active and existing.state in ACTIVE_STATES and not is_pending:
                 state = "idle"

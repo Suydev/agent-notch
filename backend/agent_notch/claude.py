@@ -126,13 +126,31 @@ class ClaudeAdapter:
             }})
         elif ev == "Notification":
             msg = self._short(payload.get("message") or payload.get("title") or "Needs your attention", 240)
+            ntype = str(payload.get("notification_type") or "").lower()
             low = msg.lower()
-            if any(w in low for w in ("permission", "approve", "approval", "allow", "waiting for", "input", "elicitation")):
+            blocked = ntype in ("permission_prompt", "elicitation_dialog") or any(
+                w in low for w in ("permission", "approve", "approval", "allow", "waiting for", "input", "elicitation")
+            )
+            if blocked:
                 events.append({"type": "attention.requested", "at": now, "data": {
                     "agentId": main_id, "headline": msg, "detail": msg,
                 }})
             else:
                 events.append({"type": "warning.raised", "at": now, "data": {"agentId": main_id, "headline": msg}})
+        elif ev == "PermissionRequest":
+            tool = self._short(payload.get("tool_name") or "a tool", 60)
+            events.append({"type": "attention.requested", "at": now, "data": {
+                "agentId": main_id, "headline": "Waiting for your approval", "detail": f"Allow {tool}?",
+            }})
+        elif ev == "Interrupt":
+            events.append({"type": "turn.finished", "at": now, "data": {
+                "agentId": main_id, "outcome": "interrupted", "headline": "Interrupted",
+            }})
+        elif ev == "StopFailure":
+            err = self._short(payload.get("error") or payload.get("message") or "Stop failed", 200)
+            events.append({"type": "turn.finished", "at": now, "data": {
+                "agentId": main_id, "outcome": "failed", "headline": err,
+            }})
         elif ev == "Stop":
             headline = self._short(payload.get("last_assistant_message") or "Finished", 180)
             events.append({"type": "turn.finished", "at": now, "data": {
@@ -268,7 +286,15 @@ class ClaudeAdapter:
             self.dead_counts[aid] = 0
             cwd = str(info.get("cwd") or "/root")
             name = str(info.get("name") or Path(cwd).name or "Claude Code")
-            self.apply_event(self._upsert(aid, sid, cwd, name=name))
+            existing = self.reducer.agents.get(aid)
+            status = str(info.get("status") or "idle").lower()
+            state = None
+            if existing is None:
+                # A process already sitting idle must not start as "working"/"thinking".
+                state = "working" if status == "busy" else "idle"
+            elif status == "busy" and existing.state == "idle" and existing.attention == "none":
+                state = "working"
+            self.apply_event(self._upsert(aid, sid, cwd, name=name, state=state))
             if aid not in self.paths:
                 p = self._find_transcript(sid)
                 if p:

@@ -100,23 +100,34 @@ class Reducer:
                 agent = Agent(
                     id=aid, source=data.get("source", "claude"),
                     session_id=data.get("sessionId") or data.get("session_id") or aid,
+                    state=data.get("state") or "idle",
                 )
                 self.agents[aid] = agent
+                changed = True
             for key, attr in (
                 ("parentId", "parent_id"), ("name", "name"), ("project", "project"),
                 ("role", "role"), ("model", "model"), ("cwd", "cwd"),
                 ("userPrompt", "user_prompt"),
             ):
-                if key in data and data[key] is not None:
+                if key in data and data[key] is not None and getattr(agent, attr) != data[key]:
                     setattr(agent, attr, data[key])
+                    changed = True
             if data.get("launch"):
-                agent.launch = dict(data["launch"])
-            if data.get("state"):
+                launch = dict(data["launch"])
+                if agent.launch != launch:
+                    agent.launch = launch
+                    changed = True
+            if data.get("state") and agent.state != data["state"]:
                 agent.state = data["state"]
-            if data.get("headline"):
+                if data["state"] == "working" and agent.attention == "soft":
+                    agent.attention = "none"
+                    agent.completed_at = None
+                changed = True
+            if data.get("headline") and agent.headline != data["headline"]:
                 agent.headline = data["headline"]
-            self._touch(agent, now)
-            changed = True
+                changed = True
+            if changed:
+                self._touch(agent, now)
         elif etype == "agent.remove":
             if aid in self.agents:
                 del self.agents[aid]
@@ -138,29 +149,46 @@ class Reducer:
             a = self.agents.get(aid)
             if a:
                 text = str(data.get("text", ""))[:2000]
-                a.thinking = text
-                if a.attention in ("none", "soft") and a.state not in ("waiting",):
-                    a.state = "thinking"
-                    a.attention = "none" if a.attention == "soft" else a.attention
-                    a.completed_at = None
-                if a.attention == "none" or a.attention == "soft":
-                    a.headline = data.get("headline") or ("Thinking" if etype == "thinking.updated" else "Writing")
-                a.activity = {"kind": "thinking" if etype == "thinking.updated" else "text", "tool": "", "preview": text[:160]}
-                self._touch(a, now)
-                changed = True
+                # Content from transcripts/SSE can arrive late (after Stop). It must never
+                # resurrect an idle/done/waiting/error agent into a "thinking" state.
+                active = a.state in ("working", "thinking", "tool") and a.attention == "none"
+                if a.thinking != text:
+                    a.thinking = text
+                    changed = True
+                kind = "thinking" if etype == "thinking.updated" else "text"
+                activity = {"kind": kind, "tool": "", "preview": text[:160]}
+                if a.activity != activity:
+                    a.activity = activity
+                    changed = True
+                if active:
+                    new_state = "thinking"
+                    if a.state != new_state:
+                        a.state = new_state
+                        changed = True
+                    headline = data.get("headline") or ("Thinking" if etype == "thinking.updated" else "Writing")
+                    if a.headline != headline:
+                        a.headline = headline
+                        changed = True
+                if changed:
+                    self._touch(a, now)
         elif etype == "tool.started":
             a = self.agents.get(aid)
             if a:
                 tool = data.get("tool", "Tool")
                 preview = str(data.get("preview", ""))[:240]
-                a.state = "tool"
-                if a.attention in ("none", "soft"):
-                    a.attention = "none"
-                    a.completed_at = None
-                a.activity = {"kind": "tool", "tool": tool, "preview": preview}
-                a.headline = f"Running {tool}"
-                self._touch(a, now)
-                changed = True
+                activity = {"kind": "tool", "tool": tool, "preview": preview}
+                active = a.state in ("working", "thinking", "tool") and a.attention == "none"
+                if a.activity != activity:
+                    a.activity = activity
+                    changed = True
+                if active:
+                    a.state = "tool"
+                    headline = f"Running {tool}"
+                    if a.headline != headline:
+                        a.headline = headline
+                        changed = True
+                if changed:
+                    self._touch(a, now)
         elif etype == "tool.finished":
             a = self.agents.get(aid)
             if a:

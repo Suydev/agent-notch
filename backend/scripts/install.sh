@@ -36,7 +36,8 @@ import json, shutil, sys, time
 from pathlib import Path
 settings = Path(sys.argv[1]); hook = sys.argv[2]; keep_old = sys.argv[3] == "1"
 events = ["SessionStart", "UserPromptSubmit", "PreToolUse", "PostToolUse", "PostToolUseFailure",
-          "Notification", "Stop", "SubagentStart", "SubagentStop", "SessionEnd"]
+          "PermissionRequest", "Notification", "Stop", "StopFailure", "Interrupt",
+          "SubagentStart", "SubagentStop", "SessionEnd"]
 data = {}
 if settings.exists():
     try:

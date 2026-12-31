@@ -31,7 +31,7 @@ class Config:
     claude_dir: Path = Path("/root/.claude")
     projects_dir: Path = Path("/root/.claude/projects")
     termux_notify: Path = Path("/data/data/com.termux/files/usr/bin/termux-notification")
-    recent_ms: int = 30 * 60 * 1000
+    recent_ms: int = 24 * 60 * 60 * 1000
     reconcile_seconds: float = 7.0
     tail_poll_seconds: float = 0.5
     registry_poll_seconds: float = 1.5
