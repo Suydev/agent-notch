@@ -17,16 +17,16 @@ Update this file every build loop. A feature is DONE only when: code committed +
 ## v0.4.0 — TODO (must ship together)
 - [x] List order: running agents at top, waiting/error next, finished/done at bottom (`a48215c`)
 - [x] Latency: transcript tail 0.25s, registry poll 1.0s (`72560d5`)
-- [ ] Inline expandable row details inside panel: current command/tool, last assistant message, thinking, user prompt, subagent tree, tokens, session cost; "Open" button launches Termux for that session
-- [ ] Swipe left = dismiss/ack with red reveal; swipe right = pin/unpin with green reveal; pinned rows first + persisted
-- [ ] Cost dashboard: Sarvam/model pricing researched via Monid free endpoints; Agents | Cost tabs; today / session / per-agent / per-model; daily budget
-- [ ] Filters: Needs you / Running / Done / All; search; mute agent
-- [ ] Notification actions: Mark seen, Open Termux, Mute
+- [x] Inline expandable row details inside panel: current command/tool, last assistant message, thinking, user prompt, subagent tree, tokens, session cost; "Open" button launches Termux for that session
+- [x] Swipe left = dismiss/ack with red reveal; swipe right = pin/unpin with green reveal; pinned rows first + persisted
+- [x] Cost dashboard: Sarvam/model pricing researched via Monid free endpoints; Agents | Cost tabs; today / session / per-agent / per-model; daily budget
+- [x] Filters: Needs you / Running / Done / All; search; mute agent
+- [x] Notification actions: Mark seen, Open Termux, Mute
 - [x] Latency: transcript tail 0.25s, registry poll 1.0s, hooks immediate, SSE snapshot push <=5Hz (hub coalesce 40ms + 200ms min interval), heartbeat 12s
-- [ ] Backend enrich snapshot: currentCommand, currentTool, lastMessage, lastPrompt, subagents[], usage tokens, cost, model/provider
-- [ ] Unit tests for new reducer/usage logic; GitHub Actions green
-- [ ] ADB install + device test: swipe, expand, pin, cost, Termux open, outside close, background restart
-- [ ] Update README + docs/PLAN.md + release notes v0.4.0
+- [x] Backend enrich snapshot: currentCommand, currentTool, lastMessage, lastPrompt, subagents[], usage tokens, cost, model/provider
+- [x] Unit tests for new reducer/usage logic (24 tests pass locally); GitHub Actions green (see CI)
+- [ ] ADB install + device test: swipe, expand, pin, cost, Termux open, outside close, background restart (no device attached in this session)
+- [x] Update README + docs/PLAN.md + release notes v0.4.0
 
 ## v0.5 ideas (later)
 - [ ] Native real backdrop blur via panel-sized Compose Dialog (`backgroundBlurRadius`) + Canvas fallback

@@ -143,6 +143,25 @@ object AgentRepository {
         }
     }
 
+    /** Small POST helper for /ack, /pin, /mute, /budget. Calls back on Main. */
+    fun post(path: String, payload: org.json.JSONObject, onResult: (Boolean) -> Unit = {}) {
+        val app = appContext ?: return
+        scope.launch {
+            val prefs = AppPrefs(app)
+            val port = activePort.value.takeIf { it > 0 } ?: prefs.port
+            val request = Request.Builder()
+                .url("http://127.0.0.1:$port$path")
+                .header("Authorization", "Bearer ${prefs.token}")
+                .post(payload.toString().toRequestBody("application/json".toMediaType()))
+                .build()
+            var ok = false
+            try {
+                client.newCall(request).execute().use { resp -> ok = resp.isSuccessful }
+            } catch (_: Exception) {}
+            withContext(Dispatchers.Main) { onResult(ok) }
+        }
+    }
+
     /** Direct control for OpenCode sessions: action = "interrupt" | "permission" (decision once/always/reject). */
     fun control(agentId: String, action: String, decision: String = "once", onResult: (Boolean, String?) -> Unit = { _, _ -> }) {
         val app = appContext ?: return

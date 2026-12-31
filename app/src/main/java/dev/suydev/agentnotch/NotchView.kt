@@ -32,6 +32,10 @@ class NotchView(context: Context) : View(context) {
         fun onOpenAgent(agent: Agent)
         fun onCloseNotch()
         fun onControl(agent: Agent, action: String, decision: String)
+        fun onAck(agent: Agent)
+        fun onPin(agent: Agent, pinned: Boolean)
+        fun onMute(agent: Agent, muted: Boolean)
+        fun onBudget(dailyInr: Double)
     }
 
     var listener: Listener? = null
@@ -64,13 +68,41 @@ class NotchView(context: Context) : View(context) {
 
     private val rowRects = mutableListOf<Pair<RectF, Agent>>()
     private val actionRects = mutableListOf<Triple<RectF, String, Agent>>()
+    private val detailRects = mutableListOf<Triple<RectF, String, Agent>>()
+    private val filterRects = mutableListOf<Pair<RectF, String>>()
     private var listRect = RectF()
     private var closeRect = RectF()
     private var headerRect = RectF()
+    private var tabAgentsRect = RectF()
+    private var tabCostRect = RectF()
+    private var searchRect = RectF()
+    private var budgetMinusRect = RectF()
+    private var budgetPlusRect = RectF()
     private var empty = false
     private var maxScroll = 0f
     private var snapHint: String? = null
     private val snapThreshold by lazy { dp(96f) }
+
+    // v0.4 panel state
+    private var tab = "agents"                 // "agents" | "cost"
+    private var filter = "all"                 // "needs" | "running" | "done" | "all"
+    private var searchOpen = false
+    private var searchQuery = ""
+    private var expandedId: String? = null
+    private val pins = prefs.pins.toMutableSet()
+    private val mutes = prefs.mutes.toMutableSet()
+    private val dismissed = mutableSetOf<String>()
+    private var swipeAgentId: String? = null
+    private var swipeDx = 0f
+    private var swiping = false
+    private var downRow: Agent? = null
+    private var contentH = 0f
+
+    private data class RowBox(val agent: Agent, val top: Float, val height: Float, val expanded: Boolean)
+    private var rows = listOf<RowBox>()
+    private val baseRowH by lazy { dp(62f) }
+    private val rowGap by lazy { dp(8f) }
+    private val detailH by lazy { dp(158f) }
 
     // touch state
     private var activeId = -1
@@ -149,7 +181,7 @@ class NotchView(context: Context) : View(context) {
             }
             start()
         }
-        if (!next) scrollOffset = 0f
+        if (!next) { scrollOffset = 0f; searchOpen = false; searchQuery = ""; swipeDx = 0f; swipeAgentId = null; swiping = false }
         // Keyboard/remote support: take key focus only while the panel is open.
         if (::wm.isInitialized && ::params.isInitialized) {
             try {
@@ -186,6 +218,18 @@ class NotchView(context: Context) : View(context) {
 
     override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
         if (!expanded) return super.onKeyDown(keyCode, event)
+        if (searchOpen) {
+            if (keyCode == KeyEvent.KEYCODE_DEL) { searchQuery = searchQuery.dropLast(1); invalidate(); return true }
+            if (keyCode == KeyEvent.KEYCODE_ENTER || keyCode == KeyEvent.KEYCODE_NUMPAD_ENTER) { searchOpen = false; invalidate(); return true }
+            if (keyCode == KeyEvent.KEYCODE_ESCAPE) { searchOpen = false; searchQuery = ""; invalidate(); return true }
+            val ch = event.unicodeChar().toChar()
+            if (!ch.isISOControl() && ch != '\u0000') {
+                if (searchQuery.length < 40) searchQuery += ch
+                invalidate()
+                return true
+            }
+            return true
+        }
         return when (keyCode) {
             KeyEvent.KEYCODE_DPAD_DOWN, KeyEvent.KEYCODE_PAGE_DOWN -> { scrollListBy(dp(64f)); true }
             KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_PAGE_UP -> { scrollListBy(-dp(64f)); true }
@@ -350,6 +394,8 @@ class NotchView(context: Context) : View(context) {
                 lastX = event.rawX; lastY = event.rawY
                 moved = false; dragging = false; scrolling = false; tapCandidate = true
                 downInList = expanded && progress > 0.8f && listRect.contains(event.x, event.y)
+                swiping = false; swipeDx = 0f
+                downRow = if (downInList) rowAt(event.y) else null
                 return true
             }
             MotionEvent.ACTION_MOVE -> {
@@ -374,10 +420,21 @@ class NotchView(context: Context) : View(context) {
                         if (hint != snapHint) { snapHint = hint; invalidate() }
                     }
                 } else if (downInList) {
-                    if (!scrolling && abs(event.rawY - downRawY) > touchSlop) { scrolling = true; tapCandidate = false }
-                    if (scrolling) {
-                        scrollOffset = (scrollOffset - dy).coerceIn(0f, maxScroll)
+                    val row = downRow
+                    if (!swiping && row != null && abs(event.rawX - downRawX) > abs(event.rawY - downRawY) * 1.3f && abs(event.rawX - downRawX) > touchSlop) {
+                        swiping = true; scrolling = false; tapCandidate = false
+                        swipeAgentId = row.id
+                    }
+                    if (swiping) {
+                        val maxSwipe = dp(84f)
+                        swipeDx = (swipeDx + dx).coerceIn(-maxSwipe, maxSwipe)
                         invalidate()
+                    } else {
+                        if (!scrolling && abs(event.rawY - downRawY) > touchSlop) { scrolling = true; tapCandidate = false }
+                        if (scrolling) {
+                            scrollOffset = (scrollOffset - dy).coerceIn(0f, maxScroll)
+                            invalidate()
+                        }
                     }
                 } else if (hypot(event.rawX - downRawX, event.rawY - downRawY) > touchSlop) {
                     tapCandidate = false
@@ -401,6 +458,24 @@ class NotchView(context: Context) : View(context) {
                 if (!expanded) {
                     if (dragging) { snapOrFloat(); dragging = false; invalidate() }
                     else if (tapCandidate) { performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY); setExpanded(true) }
+                } else if (swiping) {
+                    val row = downRow
+                    if (row != null && abs(swipeDx) > dp(48f)) {
+                        performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY)
+                        if (swipeDx > 0f) {
+                            // Swipe right: pin/unpin (green reveal).
+                            val next = !pins.contains(row.id)
+                            if (next) pins.add(row.id) else pins.remove(row.id)
+                            prefs.pins = pins
+                            listener?.onPin(row, next)
+                        } else {
+                            // Swipe left: dismiss/ack (red reveal).
+                            dismissed.add(row.id)
+                            listener?.onAck(row)
+                        }
+                    }
+                    swiping = false; swipeDx = 0f; swipeAgentId = null; downRow = null
+                    invalidate()
                 } else if (tapCandidate && progress > 0.8f) {
                     handleTap(event.x, event.y)
                 }
@@ -413,6 +488,39 @@ class NotchView(context: Context) : View(context) {
 
     private fun handleTap(x: Float, y: Float) {
         if (closeRect.contains(x, y)) { listener?.onCloseNotch(); return }
+        if (tabAgentsRect.contains(x, y)) { if (tab != "agents") { tab = "agents"; scrollOffset = 0f; invalidate() }; return }
+        if (tabCostRect.contains(x, y)) { if (tab != "cost") { tab = "cost"; scrollOffset = 0f; invalidate() }; return }
+        for ((rect, action) in filterRects) {
+            if (rect.contains(x, y)) {
+                performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY)
+                if (action == "search") { searchOpen = !searchOpen; if (!searchOpen) searchQuery = "" }
+                else { filter = action; scrollOffset = 0f }
+                invalidate(); return
+            }
+        }
+        if (searchRect.contains(x, y)) { searchOpen = true; invalidate(); return }
+        for ((rect, action, agent) in detailRects) {
+            if (rect.contains(x, y)) {
+                performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY)
+                when (action) {
+                    "open" -> listener?.onOpenAgent(agent)
+                    "ack" -> { dismissed.add(agent.id); listener?.onAck(agent) }
+                    "pin" -> {
+                        val next = !pins.contains(agent.id)
+                        if (next) pins.add(agent.id) else pins.remove(agent.id)
+                        prefs.pins = pins
+                        listener?.onPin(agent, next)
+                    }
+                    "mute" -> {
+                        val next = !mutes.contains(agent.id)
+                        if (next) mutes.add(agent.id) else mutes.remove(agent.id)
+                        prefs.mutes = mutes
+                        listener?.onMute(agent, next)
+                    }
+                }
+                invalidate(); return
+            }
+        }
         for ((rect, action, agent) in actionRects) {
             if (rect.contains(x, y)) {
                 performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY)
@@ -421,18 +529,34 @@ class NotchView(context: Context) : View(context) {
                 return
             }
         }
+        if (budgetMinusRect.contains(x, y) || budgetPlusRect.contains(x, y)) {
+            val cur = snapshot?.budget?.dailyInr ?: prefs.budgetInr
+            val step = if (cur >= 1000) 100.0 else if (cur >= 100) 50.0 else if (cur >= 20) 10.0 else 5.0
+            val next = if (budgetPlusRect.contains(x, y)) cur + step else max(0.0, cur - step)
+            prefs.budgetInr = next
+            listener?.onBudget(next)
+            performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY)
+            invalidate(); return
+        }
         for ((rect, agent) in rowRects) {
             if (rect.contains(x, y)) {
-                listener?.onOpenAgent(agent)
+                if (tab != "agents") return
+                performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY)
+                expandedId = if (expandedId == agent.id) null else agent.id
+                invalidate()
                 return
             }
         }
         if (headerRect.contains(x, y)) setExpanded(false)
     }
 
+    private fun rowAt(y: Float): Agent? {
+        val listY = y + scrollOffset
+        return rows.firstOrNull { listY >= it.top && listY <= it.top + it.height }?.agent
+    }
+
     private fun clampScroll() {
-        val rows = snapshot?.agents ?: emptyList()
-        val content = rows.size * (dp(62f) + dp(8f)) - dp(8f)
+        val content = if (contentH > 0f) contentH else (snapshot?.agents?.size ?: 0) * (baseRowH + rowGap)
         maxScroll = max(0f, content - listRect.height())
         scrollOffset = scrollOffset.coerceIn(0f, maxScroll)
     }
@@ -650,6 +774,61 @@ class NotchView(context: Context) : View(context) {
         if (showSignal) drawSignal(canvas, rect.right - dp(20f), cy, overall, tone)
     }
 
+    // ── v0.4 filtering / ordering helpers ─────────────────────────
+    private fun matchesFilter(a: Agent): Boolean = when (filter) {
+        "needs" -> a.needsYou || a.isSoft
+        "running" -> a.isActive
+        "done" -> a.isDone
+        else -> true
+    }
+
+    private fun matchesSearch(a: Agent, q: String): Boolean {
+        if (q.isBlank()) return true
+        val hay = listOf(a.title, a.displayName, a.project, a.model, a.headline, a.userPrompt,
+            a.lastMessage, a.currentCommand, a.currentTool).joinToString(" ").lowercase()
+        return q.lowercase().split(" ").filter { it.isNotBlank() }.all { hay.contains(it) }
+    }
+
+    private fun visibleAgents(s: BridgeSnapshot?): List<Agent> {
+        val all = s?.agents ?: return emptyList()
+        val q = searchQuery.trim()
+        val filtered = all.filter { a ->
+            !dismissed.contains(a.id) && !mutes.contains(a.id) && matchesFilter(a) && matchesSearch(a, q)
+        }
+        // Pinned first, then keep backend order (running → waiting/error → done).
+        val pinned = filtered.filter { pins.contains(it.id) || it.pinned }
+        val rest = filtered.filter { !(pins.contains(it.id) || it.pinned) }
+        return pinned + rest
+    }
+
+    private fun fmtInr(v: Double): String {
+        val abs = kotlin.math.abs(v)
+        return when {
+            abs >= 1000 -> "₹" + String.format("%.1fk", v / 1000.0)
+            abs >= 10 -> "₹" + String.format("%.0f", v)
+            else -> "₹" + String.format("%.2f", v)
+        }
+    }
+
+    private fun fmtTokens(n: Int): String = when {
+        n >= 1_000_000 -> String.format("%.1fM", n / 1_000_000.0)
+        n >= 1_000 -> String.format("%.1fk", n / 1000.0)
+        else -> n.toString()
+    }
+
+    private fun drawPill(canvas: Canvas, rect: RectF, label: String, active: Boolean, tone: Int = 0xFF30D158.toInt()) {
+        paint.style = Paint.Style.FILL; paint.shader = null
+        paint.color = if (active) (tone and 0x00FFFFFF) or 0x33000000 else 0x14FFFFFF
+        canvas.drawRoundRect(rect, rect.height() / 2f, rect.height() / 2f, paint)
+        if (active) {
+            stroke.color = (tone and 0x00FFFFFF) or 0x88000000; stroke.strokeWidth = dp(1f); stroke.style = Paint.Style.STROKE
+            canvas.drawRoundRect(rect, rect.height() / 2f, rect.height() / 2f, stroke)
+        }
+        drawTextAt(canvas, label, rect.centerX(), rect.centerY() - dp(0.5f), 9.5f,
+            if (active) 0xFFF5F5F7.toInt() else 0xFFA1A1AA.toInt(), if (active) bold else sans, Paint.Align.CENTER)
+    }
+
+    // ── panel ─────────────────────────────────────────────────────
     private fun drawPanel(canvas: Canvas, rect: RectF, overall: String) {
         val (tone, toneTxt, _) = colorFor(overall)
         val radius = dp(20f)
@@ -672,7 +851,6 @@ class NotchView(context: Context) : View(context) {
         }
         drawCaps(canvas, "AGENTS", lx, cy - dp(8f), 8f, 0xFF6E6E78.toInt())
         drawTextAt(canvas, ellipsize(sub, rect.right - dp(112f) - lx, 10.5f, sans), lx, cy + dp(8f), 10.5f, toneTxt, sans)
-        // live connection readout (real-time SSE state, not a static label)
         val live = liveLabel()
         val liveColor = when {
             live == "LIVE" -> 0xFF30D158.toInt()
@@ -684,37 +862,97 @@ class NotchView(context: Context) : View(context) {
         val liveW = paint.measureText(live)
         paint.style = Paint.Style.FILL; paint.shader = null; paint.color = liveColor
         canvas.drawCircle(rect.right - dp(38f) - liveW - dp(7f), cy - dp(1f), dp(2.4f), paint)
-        // chevron up
         stroke.color = 0xFFA1A1AA.toInt(); stroke.strokeWidth = dp(1.8f); stroke.strokeCap = Paint.Cap.ROUND
         val chx = rect.right - dp(22f)
         canvas.drawLine(chx - dp(5f), cy + dp(2f), chx, cy - dp(4f), stroke)
         canvas.drawLine(chx, cy - dp(4f), chx + dp(5f), cy + dp(2f), stroke)
 
-        listRect.set(rect.left + dp(10f), rect.top + headerH + dp(2f), rect.right - dp(10f), rect.bottom - dp(10f))
+        // Tabs: Agents | Cost
+        val tabY = rect.top + headerH + dp(4f)
+        val tabH = dp(28f)
+        val tabW = dp(74f)
+        tabAgentsRect.set(rect.left + dp(12f), tabY, rect.left + dp(12f) + tabW, tabY + tabH)
+        tabCostRect.set(tabAgentsRect.right + dp(6f), tabY, tabAgentsRect.right + dp(6f) + tabW, tabY + tabH)
+        drawPill(canvas, tabAgentsRect, "Agents", tab == "agents", 0xFF30D158.toInt())
+        drawPill(canvas, tabCostRect, "Cost", tab == "cost", 0xFFFFD60A.toInt())
+        // Search button on the right of tabs
+        val sb = RectF(rect.right - dp(12f) - dp(30f), tabY, rect.right - dp(12f), tabY + tabH)
+        drawPill(canvas, sb, "⌕", searchOpen || searchQuery.isNotBlank(), 0xFF5AC8FA.toInt())
+        filterRects.add(sb to "search")
+
+        val bodyTop = tabY + tabH + dp(6f)
         closeRect.setEmpty()
-        rowRects.clear()
-        actionRects.clear()
-        val agents = s?.agents ?: emptyList()
+        rowRects.clear(); actionRects.clear(); detailRects.clear()
+        filterRects.clear()
+        filterRects.add(sb to "search")
+        if (tab == "cost") {
+            listRect.set(rect.left + dp(10f), bodyTop, rect.right - dp(10f), rect.bottom - dp(10f))
+            drawCostTab(canvas, listRect, s, toneTxt)
+            return
+        }
+
+        // Search field row (when open or query present)
+        var listTop = bodyTop
+        if (searchOpen || searchQuery.isNotBlank()) {
+            val sr = RectF(rect.left + dp(12f), bodyTop, rect.right - dp(12f), bodyTop + dp(30f))
+            searchRect.set(sr)
+            paint.style = Paint.Style.FILL; paint.shader = null; paint.color = 0x1FFFFFFF
+            canvas.drawRoundRect(sr, dp(9f), dp(9f), paint)
+            val shown = if (searchQuery.isBlank()) "Search agents…" else searchQuery
+            drawTextAt(canvas, ellipsize(shown, sr.width() - dp(20f), 11f, sans), sr.left + dp(10f), sr.centerY(), 11f,
+                if (searchQuery.isBlank()) 0xFF6E6E78.toInt() else 0xFFF5F5F7.toInt(), sans)
+            if (searchOpen && searchQuery.isBlank()) {
+                paint.color = 0xFF5AC8FA.toInt()
+                canvas.drawRect(sr.left + dp(12f) + dp(78f), sr.top + dp(7f), sr.left + dp(12f) + dp(79f), sr.bottom - dp(7f), paint)
+            }
+            listTop = sr.bottom + dp(6f)
+        } else searchRect.setEmpty()
+
+        // Filter chips: Needs you / Running / Done / All
+        val chips = listOf("needs" to "Needs you", "running" to "Running", "done" to "Done", "all" to "All")
+        val chipH = dp(24f)
+        var cx = rect.left + dp(12f)
+        val chipY = listTop
+        for ((key, label) in chips) {
+            setText(9.5f, 0, bold)
+            val w = paint.measureText(label) + dp(18f)
+            val cr = RectF(cx, chipY, cx + w, chipY + chipH)
+            val n = when (key) {
+                "needs" -> (s?.agents ?: emptyList()).count { it.needsYou || it.isSoft }
+                "running" -> (s?.agents ?: emptyList()).count { it.isActive }
+                "done" -> (s?.agents ?: emptyList()).count { it.isDone }
+                else -> s?.agents?.size ?: 0
+            }
+            val activeTone = when (key) { "needs" -> 0xFFFFD60A.toInt(); "running" -> 0xFF30D158.toInt(); else -> 0xFF5AC8FA.toInt() }
+            drawPill(canvas, cr, "$label $n", filter == key, activeTone)
+            filterRects.add(cr to key)
+            cx = cr.right + dp(5f)
+        }
+        listTop = chipY + chipH + dp(6f)
+
+        listRect.set(rect.left + dp(10f), listTop, rect.right - dp(10f), rect.bottom - dp(10f))
+        val agents = visibleAgents(s)
         empty = agents.isEmpty()
-        if (empty) {
+        if (agents.isEmpty()) {
             drawEmpty(canvas, rect, overall, toneTxt)
             return
         }
-        val rowH = dp(62f); val gap = dp(8f)
-        val contentH = agents.size * (rowH + gap) - gap
+
+        // Layout: base rows + expanded detail height
+        rows = buildRowLayout(agents, listRect.top)
+        contentH = (rows.lastOrNull()?.let { it.top + it.height } ?: 0f) + dp(4f)
         maxScroll = max(0f, contentH - listRect.height())
         scrollOffset = scrollOffset.coerceIn(0f, maxScroll)
         val save = canvas.save()
         canvas.clipRect(listRect)
-        for ((i, a) in agents.withIndex()) {
-            val top = listRect.top - scrollOffset + i * (rowH + gap)
-            if (top + rowH < listRect.top - 1 || top > listRect.bottom + 1) continue
-            val rr = RectF(listRect.left, top, listRect.right, top + rowH)
-            drawRow(canvas, rr, a, overall)
-            rowRects.add(rr to a)
+        for (r in rows) {
+            val top = r.top - scrollOffset
+            if (top + r.height < listRect.top - 1 || top > listRect.bottom + 1) continue
+            val rr = RectF(listRect.left, top, listRect.right, top + r.height)
+            drawRow(canvas, rr, r.agent, overall, r.expanded)
+            rowRects.add(rr to r.agent)
         }
         canvas.restoreToCount(save)
-        // scroll fades (mask-like edges)
         if (scrollOffset > 1f) {
             paint.shader = LinearGradient(0f, listRect.top, 0f, listRect.top + dp(18f), 0xE60A0E14.toInt(), 0x000A0E14, Shader.TileMode.CLAMP)
             canvas.drawRect(listRect.left, listRect.top, listRect.right, listRect.top + dp(18f), paint)
@@ -727,10 +965,29 @@ class NotchView(context: Context) : View(context) {
         }
     }
 
+    private fun buildRowLayout(agents: List<Agent>, top0: Float): List<RowBox> {
+        val out = ArrayList<RowBox>(agents.size)
+        var y = top0
+        for (a in agents) {
+            val exp = expandedId == a.id
+            val h = if (exp) baseRowH + detailH + dp(4f) else baseRowH
+            out.add(RowBox(a, y, h, exp))
+            y += h + rowGap
+        }
+        return out
+    }
+
     private fun drawEmpty(canvas: Canvas, rect: RectF, overall: String, toneTxt: Int) {
         val cx = rect.centerX()
         var cy = listRect.top + listRect.height() * 0.26f
-        // waveform mark
+        val filtered = (snapshot?.agents?.isNotEmpty() == true)
+        if (filtered) {
+            // Filtered empty state: short hint, no Close notch button.
+            drawTextAt(canvas, "No agents match", cx, cy, 14f, 0xFFF5F5F7.toInt(), bold, Paint.Align.CENTER)
+            cy += dp(18f)
+            drawTextAt(canvas, "Try another filter or clear the search", cx, cy, 10.5f, 0xFFA1A1AA.toInt(), sans, Paint.Align.CENTER)
+            return
+        }
         val hs = listOf(8f, 22f, 14f, 26f)
         var x = cx - dp(20f)
         for (h in hs) {
@@ -741,7 +998,6 @@ class NotchView(context: Context) : View(context) {
         cy += dp(34f)
         drawTextAt(canvas, "No agents running", cx, cy, 15f, 0xFFF5F5F7.toInt(), bold, Paint.Align.CENTER)
         cy += dp(20f)
-        setText(10.5f, 0xFFA1A1AA.toInt(), sans, Paint.Align.CENTER)
         val lines = listOf("Start Claude Code or OpenCode inside Ubuntu.", "Sessions appear here the moment they begin.")
         for (line in lines) {
             drawTextAt(canvas, line, cx, cy, 10.5f, 0xFFA1A1AA.toInt(), sans, Paint.Align.CENTER)
@@ -757,11 +1013,12 @@ class NotchView(context: Context) : View(context) {
         drawTextAt(canvas, "Close notch", cx, cy - dp(1f), 11f, 0xFFF5F5F7.toInt(), bold, Paint.Align.CENTER)
     }
 
-    private fun drawRow(canvas: Canvas, rr: RectF, a: Agent, overall: String) {
+    private fun drawRow(canvas: Canvas, rr: RectF, a: Agent, overall: String, expanded: Boolean) {
         val dim = connection != "connected"
         val waiting = a.isWaiting
         val error = a.isError
         val soft = a.isSoft
+        val pinned = pins.contains(a.id) || a.pinned
         val rowTone = when {
             error -> 0xFFFF453A.toInt()
             waiting -> 0xFFFFD60A.toInt()
@@ -774,17 +1031,40 @@ class NotchView(context: Context) : View(context) {
             waiting || soft -> 0xFFFFE58A.toInt()
             else -> 0xFF7EE8BC.toInt()
         }
+
+        // Swipe reveal (red on left-drag = dismiss, green on right-drag = pin)
+        val swipeActive = swiping && swipeAgentId == a.id
+        if (swipeActive && abs(swipeDx) > 1f) {
+            val reveal = abs(swipeDx)
+            paint.style = Paint.Style.FILL; paint.shader = null
+            if (swipeDx < 0f) {
+                paint.color = 0xFFFF453A.toInt()
+                canvas.drawRoundRect(rr, dp(13f), dp(13f), paint)
+                drawTextAt(canvas, if (abs(swipeDx) > dp(48f)) "DISMISS" else "→", rr.right - dp(16f), rr.top + dp(31f), 10f, 0xFFFFFFFF.toInt(), bold, Paint.Align.RIGHT)
+            } else {
+                paint.color = 0xFF30D158.toInt()
+                canvas.drawRoundRect(rr, dp(13f), dp(13f), paint)
+                drawTextAt(canvas, if (abs(swipeDx) > dp(48f)) (if (pinned) "UNPIN" else "PIN") else "←", rr.left + dp(16f), rr.top + dp(31f), 10f, 0xFF06090D.toInt(), bold, Paint.Align.LEFT)
+            }
+        }
+        val shift = if (swipeActive) swipeDx else 0f
+        val save = canvas.save()
+        if (swipeActive && shift != 0f) canvas.translate(shift, 0f)
+
+        val cardH = if (expanded) baseRowH + detailH + dp(4f) else baseRowH
+        val card = RectF(rr.left, rr.top, rr.right, rr.top + cardH)
         paint.style = Paint.Style.FILL; paint.shader = null
         paint.color = when {
             waiting -> 0x26FFD60A
             error -> 0x24FF453A
+            pinned -> 0x1A30D158
             else -> 0x0FFFFFFF
         }
-        canvas.drawRoundRect(rr, dp(13f), dp(13f), paint)
-        if (waiting || error) {
-            stroke.color = if (waiting) 0x55FFD60A else 0x55FF453A
+        canvas.drawRoundRect(card, dp(13f), dp(13f), paint)
+        if (waiting || error || pinned) {
+            stroke.color = when { waiting -> 0x55FFD60A; error -> 0x55FF453A; else -> 0x5530D158 }
             stroke.strokeWidth = dp(1f); stroke.style = Paint.Style.STROKE
-            canvas.drawRoundRect(rr, dp(13f), dp(13f), stroke)
+            canvas.drawRoundRect(card, dp(13f), dp(13f), stroke)
         }
         // node
         paint.style = Paint.Style.FILL; paint.shader = null
@@ -813,14 +1093,17 @@ class NotchView(context: Context) : View(context) {
         val elapsedW = if (elapsed.isBlank()) 0f else { setText(8.5f, 0xFF6E6E78.toInt(), mono, Paint.Align.RIGHT, true); paint.measureText(elapsed) }
         if (elapsed.isNotBlank()) drawTextAt(canvas, elapsed, rr.right - dp(12f) - modelW - dp(9f), ny, 8.5f, 0xFF6E6E78.toInt(), mono, Paint.Align.RIGHT, true)
         val sessX = titleX + titleW + dp(7f)
-        val sessMax = rr.right - dp(12f) - modelW - elapsedW - dp(16f) - sessX
+        var sessMax = rr.right - dp(12f) - modelW - elapsedW - dp(16f) - sessX
+        if (pinned) sessMax -= dp(14f)
         if (sessMax > dp(20f)) {
-            val label = a.displayName.ifBlank { a.sessionId.take(8) }
-            drawTextAt(canvas, ellipsize(label, sessMax, 10.5f, sans), sessX, ny + dp(0.5f), 10.5f, 0xFFA1A1AA.toInt(), sans)
+            val label = (if (pinned) "★ " else "") + a.displayName.ifBlank { a.sessionId.take(8) }
+            drawTextAt(canvas, ellipsize(label, sessMax, 10.5f, sans), sessX, ny + dp(0.5f), 10.5f,
+                if (pinned) 0xFF7EE8BC.toInt() else 0xFFA1A1AA.toInt(), sans)
         }
         // prompt
         val promptY = rr.top + dp(34f)
-        drawTextAt(canvas, ellipsize(a.userPrompt.ifBlank { a.headline.ifBlank { "Waiting for prompt" } }, rr.width() - dp(24f), 12f, bold), rr.left + dp(12f), promptY, 12f, if (dim) 0x99F5F5F7.toInt() else 0xFFF5F5F7.toInt(), bold)
+        drawTextAt(canvas, ellipsize(a.userPrompt.ifBlank { a.lastPrompt.ifBlank { a.headline.ifBlank { "Waiting for prompt" } } }, rr.width() - dp(24f), 12f, bold),
+            rr.left + dp(12f), promptY, 12f, if (dim) 0x99F5F5F7.toInt() else 0xFFF5F5F7.toInt(), bold)
         // status line
         val statusY = rr.top + dp(50f)
         val sx = rr.left + dp(12f)
@@ -830,7 +1113,7 @@ class NotchView(context: Context) : View(context) {
             error -> { label = "Error"; detail = a.headline.ifBlank { "Tool failed" } }
             waiting -> { label = "Waiting for you"; detail = a.headline.ifBlank { "Approval needed" } }
             soft -> { label = "Finished"; detail = a.headline.ifBlank { "Turn complete" } }
-            a.state == "tool" -> { label = "Running tool"; detail = (a.activity?.tool ?: "") + "  " + (a.activity?.preview ?: "") }
+            a.state == "tool" -> { label = "Running tool"; detail = (a.activity?.tool ?: a.currentTool) + "  " + (a.activity?.preview ?: a.currentCommand) }
             a.state == "thinking" || a.state == "working" -> { label = "Thinking"; detail = a.thinking.ifBlank { a.headline } }
             else -> { label = "Idle"; detail = a.headline.ifBlank { "No active turn" } }
         }
@@ -859,10 +1142,214 @@ class NotchView(context: Context) : View(context) {
             drawMiniButton(canvas, stop, "Stop", 0xFFFF9E94.toInt())
             actionRects.add(Triple(stop, "stop", a))
             actionLeft = stop.left
+        } else if (!expanded) {
+            // Cost chip on the right of the status line when known.
+            if (a.usage.costInr > 0.0) {
+                val costTxt = fmtInr(a.usage.costInr)
+                setText(9f, 0xFF6E6E78.toInt(), mono, Paint.Align.RIGHT, true)
+                val cw2 = paint.measureText(costTxt)
+                drawTextAt(canvas, costTxt, rr.right - dp(12f), statusY, 9f, 0xFF6E6E78.toInt(), mono, Paint.Align.RIGHT, true)
+                actionLeft = rr.right - dp(12f) - cw2 - dp(6f)
+            }
+            // Expand chevron
+            stroke.color = 0xFF6E6E78.toInt(); stroke.strokeWidth = dp(1.5f); stroke.style = Paint.Style.STROKE; stroke.strokeCap = Paint.Cap.ROUND
+            val chevX = rr.right - dp(8f)
+            canvas.drawLine(chevX - dp(4f), statusY - dp(2f), chevX, statusY + dp(2f), stroke)
+            canvas.drawLine(chevX, statusY + dp(2f), chevX + dp(4f), statusY - dp(2f), stroke)
         }
         val avail = actionLeft - dp(6f) - detailX
         if (avail > dp(20f)) {
             drawTextAt(canvas, ellipsize(detail, avail, 10.5f, sans), detailX, statusY, 10.5f, 0xFFA1A1AA.toInt(), sans)
+        }
+        canvas.restoreToCount(save)
+
+        if (expanded) {
+            val dRect = RectF(rr.left, rr.top + baseRowH + dp(2f), rr.right, rr.top + cardH)
+            drawAgentDetail(canvas, dRect, a)
+        }
+    }
+
+    private fun drawAgentDetail(canvas: Canvas, r: RectF, a: Agent) {
+        val pad = dp(12f)
+        var y = r.top + dp(8f)
+        val x = r.left + pad
+        val w = r.width() - pad * 2
+        // divider
+        paint.style = Paint.Style.FILL; paint.shader = null; paint.color = 0x1FFFFFFF
+        canvas.drawRect(x, y, x + w, y + dp(1f), paint)
+        y += dp(10f)
+
+        fun section(label: String, value: String, maxLines: Int, tone: Int) {
+            drawCaps(canvas, label, x, y, 7.5f, 0xFF6E6E78.toInt())
+            y += dp(10f)
+            val text = value.ifBlank { "—" }
+            val lineH = dp(12f)
+            var start = 0
+            var lines = 0
+            while (start < text.length && lines < maxLines) {
+                val remaining = text.length - start
+                val maxW = w
+                var end = start + 1
+                // binary-ish trim by measuring
+                var lo = start + 1; var hi = text.length; var best = start + 1
+                while (lo <= hi) {
+                    val mid = (lo + hi) / 2
+                    setText(9.5f, 0xFFF5F5F7.toInt(), sans)
+                    if (paint.measureText(text.substring(start, mid)) <= maxW) { best = mid; lo = mid + 1 } else hi = mid - 1
+                }
+                end = best
+                val piece = text.substring(start, end)
+                val last = lines == maxLines - 1 && end < text.length
+                drawTextAt(canvas, if (last) piece.trimEnd() + "…" else piece, x, y, 9.5f, tone, sans)
+                y += lineH
+                start = end
+                lines++
+            }
+            y += dp(4f)
+        }
+
+        val command = listOf(a.currentTool, a.currentCommand).filter { it.isNotBlank() }.joinToString("  ")
+        section("CURRENT COMMAND / TOOL", command, 1, 0xFFF5F5F7.toInt())
+        section("LAST ASSISTANT MESSAGE", a.lastMessage, 2, 0xFFF5F5F7.toInt())
+        if (a.thinking.isNotBlank() && a.thinking != a.lastMessage) section("THINKING", a.thinking, 2, 0xFFA1A1AA.toInt())
+        section("USER PROMPT", a.userPrompt.ifBlank { a.lastPrompt }, 2, 0xFFA1A1AA.toInt())
+        // Subagent tree: agents whose parentId == a.id
+        val kids = (snapshot?.agents ?: emptyList()).filter { it.parentId == a.id }
+        if (kids.isNotEmpty()) {
+            val tree = kids.joinToString("  ·  ") { k ->
+                val st = when { k.isError -> "!"; k.isWaiting -> "?"; k.isActive -> "●"; else -> "✓" }
+                "$st ${k.displayName}"
+            }
+            section("SUBAGENTS (${kids.size})", tree)
+        }
+        // Usage row
+        val u = a.usage
+        val usageTxt = "${fmtTokens(u.inputTokens)} in · ${fmtTokens(u.outputTokens)} out · ${fmtTokens(u.cacheReadTokens)} cache · ${fmtInr(u.costInr)}${if (u.estimated) " ~" else ""}"
+        section("TOKENS · COST", usageTxt, 1, 0xFF7EE8BC.toInt())
+
+        // Action buttons row: Open Termux | Ack | Pin | Mute
+        val btnH = dp(28f)
+        val by = r.bottom - dp(8f) - btnH
+        val gap = dp(6f)
+        val bw = (w - gap * 3) / 4f
+        val actions = listOf(
+            Triple("open", "Open", 0xFF30D158.toInt()),
+            Triple("ack", "Mark seen", 0xFFFFD60A.toInt()),
+            Triple("pin", if (pins.contains(a.id) || a.pinned) "Unpin" else "Pin", 0xFF5AC8FA.toInt()),
+            Triple("mute", if (mutes.contains(a.id) || a.muted) "Unmute" else "Mute", 0xFFA1A1AA.toInt()),
+        )
+        for ((i, act) in actions.withIndex()) {
+            val br = RectF(x + i * (bw + gap), by, x + i * (bw + gap) + bw, by + btnH)
+            drawMiniButton(canvas, br, act.second, act.third)
+            detailRects.add(Triple(br, act.first, a))
+        }
+    }
+
+    private fun drawCostTab(canvas: Canvas, area: RectF, s: BridgeSnapshot?, toneTxt: Int) {
+        val u = s?.usage
+        val today = u?.today
+        val budget = u?.budget ?: s?.budget ?: BudgetInfo()
+        val x = area.left + dp(2f)
+        val w = area.width() - dp(4f)
+        var y = area.top + dp(6f)
+
+        // Hero: today's spend + budget bar
+        val spent = today?.costInr ?: 0.0
+        drawCaps(canvas, "TODAY · SPENT", x, y + dp(4f), 8f, 0xFF6E6E78.toInt())
+        drawTextAt(canvas, fmtInr(spent), x, y + dp(26f), 30f, 0xFFF5F5F7.toInt(), bold)
+        val daily = if (budget.dailyInr > 0) budget.dailyInr else prefs.budgetInr
+        val pct = if (daily > 0) (spent / daily * 100.0) else 0.0
+        val barTone = when {
+            pct >= 100 -> 0xFFFF453A.toInt()
+            pct >= 80 -> 0xFFFFD60A.toInt()
+            else -> 0xFF30D158.toInt()
+        }
+        // Budget label + -/+ controls on the right
+        val plus = RectF(area.right - dp(30f), y + dp(2f), area.right - dp(4f), y + dp(28f))
+        val minus = RectF(plus.left - dp(34f), y + dp(2f), plus.left - dp(8f), y + dp(28f))
+        budgetPlusRect.set(plus); budgetMinusRect.set(minus)
+        drawMiniButton(canvas, minus, "−", 0xFFA1A1AA.toInt())
+        drawMiniButton(canvas, plus, "+", 0xFF30D158.toInt())
+        val budgetTxt = if (daily > 0) "Budget " + fmtInr(daily) + " · " + String.format("%.0f%%", pct) else "No daily budget · tap +"
+        drawTextAt(canvas, budgetTxt, minus.left - dp(8f), y + dp(15f), 9.5f,
+            if (daily > 0 && pct >= 80) barTone else 0xFFA1A1AA.toInt(), mono, Paint.Align.RIGHT, true)
+        y += dp(48f)
+        // progress bar
+        val barH = dp(6f)
+        paint.style = Paint.Style.FILL; paint.shader = null; paint.color = 0x1FFFFFFF
+        canvas.drawRoundRect(x, y, x + w, y + barH, barH / 2f, barH / 2f, paint)
+        if (daily > 0) {
+            val fill = (min(1.0, spent / daily).toFloat()) * w
+            paint.color = barTone
+            canvas.drawRoundRect(x, y, x + max(dp(4f), fill), y + barH, barH / 2f, barH / 2f, paint)
+        }
+        y += barH + dp(8f)
+        val tokensTxt = "${fmtTokens(today?.inputTokens ?: 0)} in · ${fmtTokens(today?.outputTokens ?: 0)} out · ${fmtTokens(today?.cacheReadTokens ?: 0)} cached"
+        drawTextAt(canvas, tokensTxt, x, y + dp(6f), 9.5f, 0xFFA1A1AA.toInt(), mono)
+        y += dp(22f)
+
+        // Per-model breakdown
+        drawCaps(canvas, "BY MODEL", x, y + dp(4f), 8f, 0xFF6E6E78.toInt())
+        y += dp(16f)
+        val models = (today?.byModel ?: emptyMap()).entries.sortedByDescending { it.value.costInr }.take(5)
+        if (models.isEmpty()) {
+            drawTextAt(canvas, "No usage yet today", x, y + dp(6f), 10f, 0xFF6E6E78.toInt(), sans)
+            y += dp(20f)
+        }
+        val totalModelCost = max(1e-9, models.sumOf { it.value.costInr })
+        for ((name, m) in models) {
+            val label = name.substringAfterLast('/')
+            drawTextAt(canvas, ellipsize(label, w - dp(76f), 10f, mono, true), x, y + dp(6f), 10f, 0xFFF5F5F7.toInt(), mono, true)
+            drawTextAt(canvas, fmtInr(m.costInr), x + w, y + dp(6f), 10f, 0xFF7EE8BC.toInt(), mono, Paint.Align.RIGHT, true)
+            val frac = (m.costInr / totalModelCost).toFloat()
+            paint.color = 0x1FFFFFFF
+            canvas.drawRoundRect(x, y + dp(15f), x + w, y + dp(18f), dp(1.5f), dp(1.5f), paint)
+            paint.color = 0xFF30D158.toInt()
+            canvas.drawRoundRect(x, y + dp(15f), x + max(dp(3f), w * frac), y + dp(18f), dp(1.5f), dp(1.5f), paint)
+            y += dp(24f)
+        }
+        y += dp(4f)
+
+        // Per-agent breakdown (today)
+        drawCaps(canvas, "BY AGENT", x, y + dp(4f), 8f, 0xFF6E6E78.toInt())
+        y += dp(16f)
+        val agents = (today?.byAgent ?: emptyMap()).entries.sortedByDescending { it.value.costInr }.take(6)
+        if (agents.isEmpty()) {
+            drawTextAt(canvas, "No agent spend yet today", x, y + dp(6f), 10f, 0xFF6E6E78.toInt(), sans)
+            y += dp(20f)
+        }
+        for ((_, ac) in agents) {
+            if (y + dp(26f) > area.bottom) break
+            val nm = ac.name.ifBlank { "agent" }
+            drawTextAt(canvas, ellipsize(nm, w * 0.55f, 10.5f, bold), x, y + dp(7f), 10.5f, 0xFFF5F5F7.toInt(), bold)
+            val detail = "${fmtTokens(ac.inputTokens + ac.outputTokens)} tok · " + ac.model.substringAfterLast('/').take(18)
+            drawTextAt(canvas, ellipsize(detail, w * 0.5f, 8.5f, mono, true), x, y + dp(19f), 8.5f, 0xFF6E6E78.toInt(), mono, true)
+            drawTextAt(canvas, fmtInr(ac.costInr), x + w, y + dp(9f), 11f, 0xFF7EE8BC.toInt(), mono, Paint.Align.RIGHT, true)
+            y += dp(30f)
+        }
+        y += dp(4f)
+
+        // Session (live agents) cost
+        drawCaps(canvas, "SESSION (LIVE AGENTS)", x, y + dp(4f), 8f, 0xFF6E6E78.toInt())
+        y += dp(16f)
+        val live = (s?.agents ?: emptyList()).sortedByDescending { it.usage.costInr }.take(4)
+        if (live.isEmpty()) {
+            drawTextAt(canvas, "No live sessions", x, y + dp(6f), 10f, 0xFF6E6E78.toInt(), sans)
+            y += dp(18f)
+        }
+        for (a in live) {
+            if (y + dp(22f) > area.bottom) break
+            drawTextAt(canvas, ellipsize(a.displayName, w * 0.6f, 10f, sans), x, y + dp(7f), 10f, 0xFFA1A1AA.toInt(), sans)
+            val c = if (a.usage.costInr > 0) fmtInr(a.usage.costInr) else "—"
+            drawTextAt(canvas, c, x + w, y + dp(7f), 10f, 0xFFA1A1AA.toInt(), mono, Paint.Align.RIGHT, true)
+            y += dp(20f)
+        }
+        contentH = y - area.top + dp(8f)
+        maxScroll = max(0f, contentH - area.height())
+        scrollOffset = scrollOffset.coerceIn(0f, maxScroll)
+        // footer note
+        if (y + dp(16f) <= area.bottom) {
+            drawTextAt(canvas, "Costs in ₹ · estimates marked ~ · pricing: Sarvam & Anthropic docs", x, y + dp(6f), 8f, 0xFF6E6E78.toInt(), sans)
         }
     }
 

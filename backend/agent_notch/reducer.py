@@ -1,10 +1,12 @@
 """Pure state reducer. Adapters emit events; only this module mutates state."""
 from __future__ import annotations
 
+import time
 from collections import deque
 from typing import Any
 
 from .models import Agent, BridgeState, SourceHealth, now_ms
+from .usage import USD_INR, empty_usage
 
 ACTIVE_STATES = {"working", "thinking", "tool", "waiting"}
 SIGNIFICANT = {
@@ -27,6 +29,92 @@ class Reducer:
         self.overall = "green"
         self.counts: dict[str, int] = {}
         self._dirty = True
+        self.pins: set[str] = set()
+        self.mutes: set[str] = set()
+        self.daily_budget_inr: float = 0.0
+        self.day_key: str = self._today_key()
+        self.day: dict[str, Any] = self._empty_day()
+        self.by_model: dict[str, dict[str, Any]] = {}
+
+    @staticmethod
+    def _today_key() -> str:
+        return time.strftime("%Y-%m-%d", time.localtime())
+
+    @staticmethod
+    def _empty_day() -> dict[str, Any]:
+        return {"inputTokens": 0, "outputTokens": 0, "cacheReadTokens": 0,
+                "cacheWriteTokens": 0, "costInr": 0.0}
+
+    def _roll_day(self) -> None:
+        key = self._today_key()
+        if key != self.day_key:
+            self.day_key = key
+            self.day = self._empty_day()
+
+    def set_usage_state(self, pins: list[str] | set[str], mutes: list[str] | set[str],
+                        budget_inr: float, day: dict[str, Any] | None, by_model: dict[str, Any] | None) -> None:
+        self.pins = set(pins)
+        self.mutes = set(mutes)
+        self.daily_budget_inr = float(budget_inr or 0)
+        if day and day.get("date") == self._today_key():
+            self.day = {k: day.get(k, 0) for k in self._empty_day()}
+        if by_model:
+            self.by_model = {k: dict(v) for k, v in by_model.items() if isinstance(v, dict)}
+        for a in self.agents.values():
+            if a.id in self.pins:
+                a.pinned = True
+            if a.id in self.mutes:
+                a.muted = True
+
+    def day_payload(self) -> dict[str, Any]:
+        self._roll_day()
+        return {"date": self.day_key, **self.day}
+
+    def _add_day(self, usage: dict[str, Any], model: str) -> None:
+        self._roll_day()
+        for k in ("inputTokens", "outputTokens", "cacheReadTokens", "cacheWriteTokens"):
+            self.day[k] += int(usage.get(k) or 0)
+        self.day["costInr"] = round(self.day["costInr"] + float(usage.get("costInr") or 0), 6)
+        key = model or "unknown"
+        m = self.by_model.setdefault(key, {"inputTokens": 0, "outputTokens": 0, "cacheReadTokens": 0,
+                                           "cacheWriteTokens": 0, "costInr": 0.0, "calls": 0})
+        for k in ("inputTokens", "outputTokens", "cacheReadTokens", "cacheWriteTokens"):
+            m[k] += int(usage.get(k) or 0)
+        m["costInr"] = round(m["costInr"] + float(usage.get("costInr") or 0), 6)
+        m["calls"] += 1
+
+    def _apply_usage(self, a: Agent, data: dict[str, Any], mode: str, now: int) -> bool:
+        prev = a.usage or empty_usage()
+        if mode == "set":
+            cur = empty_usage()
+            for k in cur:
+                if k in data and data[k] is not None:
+                    cur[k] = data[k]
+            delta = {k: max(0, (float(cur[k]) - float(prev.get(k) or 0)) if k == "costInr" else (int(cur[k]) - int(prev.get(k) or 0))) for k in cur if k != "estimated"}
+            delta["costInr"] = round(max(0.0, float(cur.get("costInr") or 0) - float(prev.get("costInr") or 0)), 6)
+            if all(v <= 0 for v in delta.values()):
+                cur["estimated"] = bool(data.get("estimated", prev.get("estimated", False)))
+                if cur == prev:
+                    return False
+                a.usage = cur
+                self._touch(a, now)
+                return True
+            cur["estimated"] = bool(data.get("estimated", False))
+            a.usage = cur
+            if not data.get("noDay"):
+                self._add_day(delta, a.model or str(data.get("model") or ""))
+            self._touch(a, now)
+            return True
+        # add: delta event
+        cur = dict(prev)
+        for k in ("inputTokens", "outputTokens", "cacheReadTokens", "cacheWriteTokens"):
+            cur[k] = int(cur.get(k) or 0) + int(data.get(k) or 0)
+        cur["costInr"] = round(float(cur.get("costInr") or 0) + float(data.get("costInr") or 0), 6)
+        cur["estimated"] = bool(prev.get("estimated") or data.get("estimated"))
+        a.usage = cur
+        self._add_day(data, a.model or str(data.get("model") or ""))
+        self._touch(a, now)
+        return True
 
     # ── helpers ────────────────────────────────────────────────────
     def _touch(self, agent: Agent, now: int) -> None:
@@ -108,12 +196,27 @@ class Reducer:
                 changed = True
             for key, attr in (
                 ("parentId", "parent_id"), ("name", "name"), ("project", "project"),
-                ("role", "role"), ("model", "model"), ("cwd", "cwd"),
-                ("userPrompt", "user_prompt"),
+                ("role", "role"), ("model", "model"), ("modelProvider", "model_provider"),
+                ("cwd", "cwd"), ("userPrompt", "user_prompt"),
             ):
                 if key in data and data[key] is not None and getattr(agent, attr) != data[key]:
                     setattr(agent, attr, data[key])
                     changed = True
+            if "pinned" in data and agent.pinned != bool(data["pinned"]):
+                agent.pinned = bool(data["pinned"])
+                changed = True
+            if "muted" in data and agent.muted != bool(data["muted"]):
+                agent.muted = bool(data["muted"])
+                changed = True
+            if data.get("lastMessage") is not None and agent.last_message != str(data["lastMessage"])[:4000]:
+                agent.last_message = str(data["lastMessage"])[:4000]
+                changed = True
+            if data.get("currentCommand") is not None and agent.current_command != str(data["currentCommand"])[:400]:
+                agent.current_command = str(data["currentCommand"])[:400]
+                changed = True
+            if data.get("currentTool") is not None and agent.current_tool != str(data["currentTool"])[:80]:
+                agent.current_tool = str(data["currentTool"])[:80]
+                changed = True
             if data.get("launch"):
                 launch = dict(data["launch"])
                 if agent.launch != launch:
@@ -130,6 +233,14 @@ class Reducer:
                 changed = True
             if changed:
                 self._touch(agent, now)
+        elif etype in ("usage.add", "usage.set"):
+            a = self.agents.get(aid)
+            if a:
+                if data.get("model") and not a.model:
+                    a.model = str(data["model"])
+                if data.get("modelProvider") and not a.model_provider:
+                    a.model_provider = str(data["modelProvider"])
+                changed = self._apply_usage(a, data, "set" if etype == "usage.set" else "add", now)
         elif etype == "agent.remove":
             if aid in self.agents:
                 del self.agents[aid]
@@ -143,6 +254,8 @@ class Reducer:
                 a.headline = data.get("headline", "Working")
                 a.thinking = ""
                 a.activity = {"kind": "thinking", "tool": "", "preview": ""}
+                a.current_command = ""
+                a.current_tool = ""
                 if data.get("prompt"):
                     a.user_prompt = data["prompt"]
                 self._touch(a, now)
@@ -156,6 +269,9 @@ class Reducer:
                 active = a.state in ("working", "thinking", "tool") and a.attention == "none"
                 if a.thinking != text:
                     a.thinking = text
+                    changed = True
+                if etype == "text.updated" and a.last_message != text:
+                    a.last_message = text
                     changed = True
                 kind = "thinking" if etype == "thinking.updated" else "text"
                 activity = {"kind": kind, "tool": "", "preview": text[:160]}
@@ -179,6 +295,12 @@ class Reducer:
                 tool = data.get("tool", "Tool")
                 preview = str(data.get("preview", ""))[:240]
                 activity = {"kind": "tool", "tool": tool, "preview": preview}
+                if a.current_tool != tool:
+                    a.current_tool = tool[:80]
+                    changed = True
+                if a.current_command != preview:
+                    a.current_command = preview[:400]
+                    changed = True
                 active = a.state in ("working", "thinking", "tool") and a.attention == "none"
                 if a.activity != activity:
                     a.activity = activity
@@ -194,6 +316,10 @@ class Reducer:
         elif etype == "tool.finished":
             a = self.agents.get(aid)
             if a:
+                if a.current_command or a.current_tool:
+                    a.current_command = ""
+                    a.current_tool = ""
+                    changed = True
                 if data.get("ok", True):
                     if a.attention == "error" and a.activity.get("kind") == "tool":
                         a.attention = "none"
@@ -262,6 +388,10 @@ class Reducer:
                         a.attention = "none"
                         a.completed_at = now
                     a.headline = data.get("headline") or (a.thinking[:120] if a.thinking else "Finished")
+                if a.thinking and not a.last_message:
+                    a.last_message = a.thinking
+                a.current_command = ""
+                a.current_tool = ""
                 self._touch(a, now)
                 changed = True
         elif etype == "session.ended":
@@ -312,6 +442,36 @@ class Reducer:
             self._record("ack", agent_id, {"attentionSeq": attention_seq})
         return changed
 
+    def set_pinned(self, agent_id: str, pinned: bool, now: int | None = None) -> bool:
+        a = self.agents.get(agent_id)
+        if not a or a.pinned == pinned:
+            return False
+        a.pinned = pinned
+        if pinned:
+            self.pins.add(agent_id)
+        else:
+            self.pins.discard(agent_id)
+        self._touch(a, now or now_ms())
+        self.revision += 1
+        return True
+
+    def set_muted(self, agent_id: str, muted: bool, now: int | None = None) -> bool:
+        a = self.agents.get(agent_id)
+        if not a or a.muted == muted:
+            return False
+        a.muted = muted
+        if muted:
+            self.mutes.add(agent_id)
+        else:
+            self.mutes.discard(agent_id)
+        self._touch(a, now or now_ms())
+        self.revision += 1
+        return True
+
+    def set_budget(self, daily_inr: float) -> None:
+        self.daily_budget_inr = max(0.0, float(daily_inr or 0))
+        self.revision += 1
+
     def set_ack_from_store(self, agent_id: str, attention_seq: int) -> None:
         a = self.agents.get(agent_id)
         if a and attention_seq > a.acked_attention_seq:
@@ -326,7 +486,8 @@ class Reducer:
         priority = {"error": 0, "blocked": 1, "soft": 2, "none": 3}
         visible = [a for a in self.agents.values() if not (a.state == "idle" and a.attention == "none")]
         def _rank(a):
-            # Running agents first, then waiting/error, then finished/done at the bottom.
+            # Pinned first; then running agents, then waiting/error, then finished/done at the bottom.
+            pin = 0 if a.pinned else 1
             if a.state in ACTIVE_STATES:
                 bucket = 0
             elif a.attention in ("blocked", "error"):
@@ -335,9 +496,32 @@ class Reducer:
                 bucket = 2
             else:
                 bucket = 3
-            return (bucket, priority.get(a.attention, 3), -(a.updated_at or 0))
+            return (pin, bucket, priority.get(a.attention, 3), -(a.updated_at or 0))
 
         agents = sorted(visible, key=_rank)
+        self._roll_day()
+        day = self.day
+        spent = float(day.get("costInr") or 0)
+        budget = float(self.daily_budget_inr or 0)
+        usage = {
+            "currency": "INR",
+            "usdInr": USD_INR,
+            "today": {
+                **day,
+                "date": self.day_key,
+                "byModel": {k: dict(v) for k, v in self.by_model.items()},
+                "byAgent": {
+                    a.id: {"name": a.name or a.session_id[:8], "source": a.source,
+                           "model": a.model, **{k: a.usage.get(k, 0) for k in empty_usage()}}
+                    for a in visible
+                },
+            },
+            "budget": {
+                "dailyInr": budget, "spentInr": spent,
+                "remainingInr": round(max(0.0, budget - spent), 6),
+                "percent": round((spent / budget * 100.0) if budget > 0 else 0.0, 1),
+            },
+        }
         st = self.state
         st.revision = self.revision
         st.generated_at = now_ms()
@@ -345,4 +529,6 @@ class Reducer:
         st.counts = self.counts
         st.sources = self.sources
         st.agents = agents
+        st.usage = usage
+        st.budget = usage["budget"]
         return st.to_dict()

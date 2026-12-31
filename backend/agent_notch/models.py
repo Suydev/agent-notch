@@ -23,6 +23,7 @@ class Agent:
     project: str = ""
     role: str = "main"               # "main" | "subagent"
     model: str = ""
+    model_provider: str = ""
     state: str = "working"           # working|thinking|tool|waiting|done|error|idle|warning
     attention: str = "none"          # none|blocked|soft|error
     attention_seq: int = 0
@@ -30,6 +31,15 @@ class Agent:
     headline: str = ""
     thinking: str = ""
     activity: dict[str, Any] = field(default_factory=lambda: {"kind": "thinking", "tool": "", "preview": ""})
+    current_command: str = ""
+    current_tool: str = ""
+    last_message: str = ""
+    usage: dict[str, Any] = field(default_factory=lambda: {
+        "inputTokens": 0, "outputTokens": 0, "cacheReadTokens": 0,
+        "cacheWriteTokens": 0, "costInr": 0.0, "estimated": False,
+    })
+    pinned: bool = False
+    muted: bool = False
     user_prompt: str = ""
     cwd: str = ""
     launch: dict[str, Any] = field(default_factory=dict)  # {source, sessionId, cwd, resumeCommand}
@@ -47,6 +57,7 @@ class Agent:
             "project": self.project,
             "role": self.role,
             "model": self.model,
+            "modelProvider": self.model_provider,
             "state": self.state,
             "attention": self.attention,
             "attentionSeq": self.attention_seq,
@@ -54,6 +65,13 @@ class Agent:
             "headline": self.headline,
             "thinking": self.thinking,
             "activity": self.activity,
+            "currentCommand": self.current_command,
+            "currentTool": self.current_tool,
+            "lastMessage": self.last_message,
+            "lastPrompt": self.user_prompt,
+            "usage": self.usage,
+            "pinned": self.pinned,
+            "muted": self.muted,
             "userPrompt": self.user_prompt,
             "cwd": self.cwd,
             "launch": self.launch,
@@ -82,6 +100,8 @@ class BridgeState:
     counts: dict[str, int] = field(default_factory=dict)
     sources: dict[str, SourceHealth] = field(default_factory=dict)
     agents: list[Agent] = field(default_factory=list)
+    usage: dict[str, Any] = field(default_factory=dict)
+    budget: dict[str, Any] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -93,4 +113,6 @@ class BridgeState:
             "counts": self.counts,
             "sources": {k: v.to_dict() for k, v in self.sources.items()},
             "agents": [a.to_dict() for a in self.agents],
+            "usage": self.usage,
+            "budget": self.budget,
         }

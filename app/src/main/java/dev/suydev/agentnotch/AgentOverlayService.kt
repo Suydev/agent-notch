@@ -34,6 +34,8 @@ class AgentOverlayService : Service(), NotchView.Listener {
     companion object {
         const val ACTION_START = "dev.suydev.agentnotch.action.START"
         const val ACTION_CLOSE = "dev.suydev.agentnotch.action.CLOSE"
+        const val ACTION_ACK = "dev.suydev.agentnotch.action.ACK"
+        const val ACTION_MUTE = "dev.suydev.agentnotch.action.MUTE"
         const val CHANNEL_SERVICE = "agent_notch_service"
         const val CHANNEL_ALERTS = "agent_notch_alerts"
         const val NOTIF_SERVICE = 4101
@@ -70,6 +72,21 @@ class AgentOverlayService : Service(), NotchView.Listener {
         if (action == ACTION_CLOSE) {
             closeNotch()
             return START_NOT_STICKY
+        }
+        if (action == ACTION_ACK) {
+            val aid = intent?.getStringExtra("agentId").orEmpty()
+            val seq = intent?.getIntExtra("seq", 0) ?: 0
+            if (aid.isNotEmpty()) AgentRepository.post("/ack", org.json.JSONObject().put("agentId", aid).put("attentionSeq", seq))
+            return START_STICKY
+        }
+        if (action == ACTION_MUTE) {
+            val aid = intent?.getStringExtra("agentId").orEmpty()
+            if (aid.isNotEmpty()) {
+                val next = !prefs.mutes.contains(aid)
+                val m = prefs.mutes.toMutableSet(); if (next) m.add(aid) else m.remove(aid); prefs.mutes = m
+                AgentRepository.post("/mute", org.json.JSONObject().put("agentId", aid).put("muted", next))
+            }
+            return START_STICKY
         }
         if (intent == null && !prefs.overlayEnabled) {
             stopSelf()
@@ -195,6 +212,22 @@ class AgentOverlayService : Service(), NotchView.Listener {
         closeNotch()
     }
 
+    override fun onAck(agent: Agent) {
+        AgentRepository.post("/ack", org.json.JSONObject().put("agentId", agent.id).put("attentionSeq", agent.attentionSeq))
+    }
+
+    override fun onPin(agent: Agent, pinned: Boolean) {
+        AgentRepository.post("/pin", org.json.JSONObject().put("agentId", agent.id).put("pinned", pinned))
+    }
+
+    override fun onMute(agent: Agent, muted: Boolean) {
+        AgentRepository.post("/mute", org.json.JSONObject().put("agentId", agent.id).put("muted", muted))
+    }
+
+    override fun onBudget(dailyInr: Double) {
+        AgentRepository.post("/budget", org.json.JSONObject().put("dailyInr", dailyInr))
+    }
+
     override fun onControl(agent: Agent, action: String, decision: String) {
         if (agent.source != "opencode") {
             Toast.makeText(applicationContext, "Use Termux to answer Claude Code", Toast.LENGTH_SHORT).show()
@@ -281,6 +314,13 @@ class AgentOverlayService : Service(), NotchView.Listener {
         try {
             val nm = NotificationManagerCompat.from(this)
             if (Build.VERSION.SDK_INT >= 33 && ContextCompat.checkSelfPermission(this, android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED) return
+            val id = 5000 + abs(alert.agentId.hashCode()) % 2000
+            val seen = PendingIntent.getService(this, 10, Intent(this, AgentOverlayService::class.java).setAction(ACTION_ACK)
+                .putExtra("agentId", alert.agentId).putExtra("seq", alert.attentionSeq),
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+            val mute = PendingIntent.getService(this, 11, Intent(this, AgentOverlayService::class.java).setAction(ACTION_MUTE)
+                .putExtra("agentId", alert.agentId),
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
             val notif = NotificationCompat.Builder(this, CHANNEL_ALERTS)
                 .setSmallIcon(R.drawable.ic_stat_notch)
                 .setContentTitle(alert.title)
@@ -290,8 +330,10 @@ class AgentOverlayService : Service(), NotchView.Listener {
                 .setAutoCancel(true)
                 .setContentIntent(contentIntent())
                 .setCategory(if (alert.urgent) NotificationCompat.CATEGORY_REMINDER else NotificationCompat.CATEGORY_STATUS)
+                .addAction(0, "Mark seen", seen)
+                .addAction(0, "Open Termux", contentIntent())
+                .addAction(0, "Mute", mute)
                 .build()
-            val id = 5000 + abs(alert.agentId.hashCode()) % 2000
             nm.notify(id, notif)
         } catch (_: Exception) {}
     }

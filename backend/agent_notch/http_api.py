@@ -13,6 +13,7 @@ from .hub import Hub
 from .models import now_ms
 from .reducer import Reducer
 from .store import Store
+from .usage import USD_INR
 
 
 def _bearer(request: web.Request) -> str:
@@ -49,7 +50,11 @@ def create_app(
     claude_adapter: Any,
     opencode_adapters: dict[str, Any],
     apply_event: Callable[[dict[str, Any]], bool],
+    pins: dict[str, int] | None = None,
+    mutes: dict[str, int] | None = None,
 ) -> web.Application:
+    pins = pins if pins is not None else {}
+    mutes = mutes if mutes is not None else {}
     app = web.Application(client_max_size=1024 * 1024)
     app["config"] = config
 
@@ -154,6 +159,49 @@ def create_app(
             return web.json_response({"ok": False, "error": "unknown action"}, status=400)
         return web.json_response({"ok": ok, "action": action, "agentId": agent_id}, status=200 if ok else 502)
 
+    async def pin(request: web.Request) -> web.Response:
+        require_app(request)
+        data = await _read_json(request)
+        agent_id = str(data.get("agentId") or "")
+        pinned = bool(data.get("pinned", True))
+        changed = reducer.set_pinned(agent_id, pinned)
+        if changed:
+            store.save_pin(agent_id, pinned, now_ms())
+            if pinned:
+                pins[agent_id] = now_ms()
+            else:
+                pins.pop(agent_id, None)
+            hub.notify()
+        return web.json_response({"ok": True, "changed": changed, "pinned": pinned})
+
+    async def mute(request: web.Request) -> web.Response:
+        require_app(request)
+        data = await _read_json(request)
+        agent_id = str(data.get("agentId") or "")
+        muted = bool(data.get("muted", True))
+        changed = reducer.set_muted(agent_id, muted)
+        if changed:
+            store.save_mute(agent_id, muted, now_ms())
+            if muted:
+                mutes[agent_id] = now_ms()
+            else:
+                mutes.pop(agent_id, None)
+            hub.notify()
+        return web.json_response({"ok": True, "changed": changed, "muted": muted})
+
+    async def budget(request: web.Request) -> web.Response:
+        require_app(request)
+        data = await _read_json(request)
+        try:
+            amount = float(data.get("dailyInr", 0) or 0)
+        except (TypeError, ValueError):
+            raise web.HTTPBadRequest(text="bad dailyInr")
+        amount = max(0.0, round(amount, 2))
+        reducer.set_budget(amount)
+        store.set_meta("daily_budget_inr", str(amount))
+        hub.notify()
+        return web.json_response({"ok": True, "dailyInr": amount})
+
     async def hook(request: web.Request) -> web.Response:
         require_hook(request)
         data = await _read_json(request)
@@ -170,6 +218,9 @@ def create_app(
     app.router.add_get("/events", events)
     app.router.add_get("/history", history)
     app.router.add_post("/ack", ack)
+    app.router.add_post("/pin", pin)
+    app.router.add_post("/mute", mute)
+    app.router.add_post("/budget", budget)
     app.router.add_post("/control", control)
     app.router.add_post("/hooks/claude", hook)
     return app

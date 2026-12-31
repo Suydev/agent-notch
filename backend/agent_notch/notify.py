@@ -55,7 +55,7 @@ class Notifier:
             if now - self.app_last_seen < self.config.notification_grace_seconds and self.primed:
                 continue
             for a in self.reducer.agents.values():
-                if a.attention not in ("blocked", "error", "soft"):
+                if a.attention not in ("blocked", "error", "soft") or a.muted:
                     continue
                 key = (a.id, a.attention_seq, a.attention)
                 if key in self.seen:

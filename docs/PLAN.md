@@ -102,7 +102,17 @@ Claude JSONL tails + /proc liveness ────────────┘     
 - Android: GitHub Actions `assembleDebug` green; APK artifact `agent-notch-debug-apk`; on-device install/overlay test requires Shizuku server running (not running at build time — `rish` returned "Server is not running"; pending when user reconnects Shizuku).
 - Design artifact: Playwright interaction checks (drag to all four edges, floating, pinch, 10/3/0 sessions, Review ack, replay animation, liquid-glass canvas, no console errors) passed.
 
-## 10. Roadmap
+## 10. v0.4.0 — shipped
+
+- **Backend enrichment:** `Agent` now carries `modelProvider`, `currentCommand`, `currentTool`, `lastMessage`, `lastPrompt`, `usage {inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens, costInr, estimated}`, `pinned`, `muted`; snapshot adds `usage.today {byModel, byAgent, costInr, tokens}` and `budget {dailyInr, spentInr, remainingInr, percent}`.
+- **Pricing (`usage.py`):** researched via Monid free endpoints on 2026-12-31 — Sarvam Token Factory (INR/1M, e.g. deepseekv4.1-flash-1214 ₹14 in / ₹0.25 cached / ₹55 out) and Anthropic docs (USD/1M, converted at ₹88/$). Unknown models are costed at a Sonnet-class fallback and flagged `estimated`.
+- **Claude usage:** transcript `assistant.message.usage` deduped by message id (max snapshot per id), summed per agent; streamed records never double-count. Local Sarvam bridge reports `input_tokens` inclusive of `cache_read` while real Anthropic reports it exclusive; `uncached_input()` detects this by size.
+- **OpenCode usage:** session-level `tokens` from `/api/session`; first observation is a baseline (`noDay`), later growth emits `usage.add` deltas. Per-turn messages carry no cost/tokens in the API, so session totals are the reliable source.
+- **Reducer:** pin/mute persisted in SQLite (`pins`, `mutes`), daily budget in `meta`, daily usage in `daily_usage`; pinned rows sort before running; `POST /pin`, `POST /mute`, `POST /budget`.
+- **Android:** `NotchView` rewritten for row expansion, swipe reveals, filter chips, search, Agents|Cost tabs, budget ± stepper, cost breakdown; service wires `onAck/onPin/onMute/onBudget`; alert notifications get Mark seen / Open Termux / Mute actions.
+- **Tests:** `backend/tests/test_v04.py` (11 new tests: cost math, inclusive-cache handling, usage add/set, budget, pin sort, mute, enrichment, tool/text fields).
+
+## 11. Roadmap
 
 1. **v0.1 (this build):** Canvas glass overlay, bridge, Termux RUN_COMMAND launch, background service, close-notch empty state, CI APK.
 2. **v0.2:** panel-sized Compose Dialog overlay with real `backgroundBlurRadius` where supported + Canvas fallback; Kyant Backdrop/Haze only for in-panel glass; squircle corners, grain, spring snap physics; 99+ badge, >30 row virtualization, row detail expansion.

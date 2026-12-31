@@ -32,6 +32,13 @@ async def amain() -> None:
     hub = Hub(max_hz=config.snapshot_hz)
     hub.snapshot_provider = reducer.snapshot
     acks = store.load_acks()
+    pins = store.load_pins()
+    mutes = store.load_mutes()
+    try:
+        budget = float(store.get_meta("daily_budget_inr", "0") or 0)
+    except ValueError:
+        budget = 0.0
+    reducer.set_usage_state(list(pins.keys()), list(mutes.keys()), budget, store.load_day(reducer.day_key), None)
 
     def apply_event(event: dict) -> bool:
         changed = reducer.apply(event)
@@ -39,10 +46,17 @@ async def amain() -> None:
             aid = (event.get("data") or {}).get("agentId")
             if aid and aid in acks:
                 reducer.set_ack_from_store(aid, acks[aid])
+            if aid and aid in pins:
+                reducer.set_pinned(aid, True)
+            if aid and aid in mutes:
+                reducer.set_muted(aid, True)
             if event.get("type") in SIGNIFICANT and reducer.history:
                 last = reducer.history[-1]
                 store.add_history(reducer.revision, last["ts"], last["type"], last.get("agentId"),
                                   json.dumps(last.get("data") or {}, separators=(",", ":"))[:4000])
+            if event.get("type") in ("usage.add", "usage.set"):
+                reducer._roll_day()
+                store.save_day(reducer.day_key, {**reducer.day, "byModel": reducer.by_model})
             hub.notify()
         return changed
 
@@ -56,7 +70,8 @@ async def amain() -> None:
     runner = None
     bound_port = 0
     for port in config.ports:
-        app = create_app(config, reducer, hub, store, claude, opencode_adapters, apply_event)
+        app = create_app(config, reducer, hub, store, claude, opencode_adapters, apply_event,
+                         pins=pins, mutes=mutes)
         candidate = web.AppRunner(app, access_log=None)
         try:
             await candidate.setup()

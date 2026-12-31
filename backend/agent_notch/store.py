@@ -15,6 +15,9 @@ CREATE TABLE IF NOT EXISTS offsets (
 CREATE TABLE IF NOT EXISTS history (
   revision INTEGER PRIMARY KEY, ts INTEGER, type TEXT, agent_id TEXT, payload_json TEXT
 );
+CREATE TABLE IF NOT EXISTS pins (agent_id TEXT PRIMARY KEY, pinned_at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS mutes (agent_id TEXT PRIMARY KEY, muted_at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS daily_usage (day TEXT PRIMARY KEY, payload_json TEXT NOT NULL);
 """
 
 
@@ -55,6 +58,43 @@ class Store:
             (agent_id, attention_seq, at),
         )
         self.db.commit()
+
+    def load_pins(self) -> dict[str, int]:
+        return {r[0]: int(r[1]) for r in self.db.execute("SELECT agent_id, pinned_at FROM pins")}
+
+    def save_pin(self, agent_id: str, pinned: bool, at: int) -> None:
+        if pinned:
+            self.db.execute("INSERT INTO pins(agent_id,pinned_at) VALUES(?,?) ON CONFLICT(agent_id) DO UPDATE SET pinned_at=excluded.pinned_at", (agent_id, at))
+        else:
+            self.db.execute("DELETE FROM pins WHERE agent_id=?", (agent_id,))
+        self.db.commit()
+
+    def load_mutes(self) -> dict[str, int]:
+        return {r[0]: int(r[1]) for r in self.db.execute("SELECT agent_id, muted_at FROM mutes")}
+
+    def save_mute(self, agent_id: str, muted: bool, at: int) -> None:
+        if muted:
+            self.db.execute("INSERT INTO mutes(agent_id,muted_at) VALUES(?,?) ON CONFLICT(agent_id) DO UPDATE SET muted_at=excluded.muted_at", (agent_id, at))
+        else:
+            self.db.execute("DELETE FROM mutes WHERE agent_id=?", (agent_id,))
+        self.db.commit()
+
+    def save_day(self, day: str, payload: dict[str, Any]) -> None:
+        import json
+        self.db.execute("INSERT INTO daily_usage(day,payload_json) VALUES(?,?) ON CONFLICT(day) DO UPDATE SET payload_json=excluded.payload_json",
+                        (day, json.dumps(payload, separators=(",", ":"))))
+        self.db.execute("DELETE FROM daily_usage WHERE day < ?", (day,))
+        self.db.commit()
+
+    def load_day(self, day: str) -> dict[str, Any] | None:
+        import json
+        row = self.db.execute("SELECT payload_json FROM daily_usage WHERE day=?", (day,)).fetchone()
+        if not row:
+            return None
+        try:
+            return json.loads(row[0])
+        except Exception:
+            return None
 
     def load_offsets(self) -> dict[str, dict[str, Any]]:
         cols = ["path", "dev", "ino", "offset", "size", "mtime_ns", "session_id"]

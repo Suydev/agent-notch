@@ -33,6 +33,22 @@ class AppPrefs(context: Context) {
         get() = sp.getInt("pos_y", -1)
         set(value) = sp.edit().putInt("pos_y", value).apply()
 
+    var pins: Set<String>
+        get() = sp.getStringSet("pins", emptySet()) ?: emptySet()
+        set(value) = sp.edit().putStringSet("pins", value).apply()
+
+    var mutes: Set<String>
+        get() = sp.getStringSet("mutes", emptySet()) ?: emptySet()
+        set(value) = sp.edit().putStringSet("mutes", value).apply()
+
+    var budgetInr: Double
+        get() = sp.getFloat("budget_inr", 0f).toDouble()
+        set(value) = sp.edit().putFloat("budget_inr", value.toFloat()).apply()
+
+    var dismissed: Set<String>
+        get() = sp.getStringSet("dismissed", emptySet()) ?: emptySet()
+        set(value) = sp.edit().putStringSet("dismissed", value).apply()
+
     fun saveSnapshot(snapshot: BridgeSnapshot) {
         val cached = CachedState(snapshot = snapshot, savedAt = System.currentTimeMillis())
         sp.edit().putString("cached_state", AppJson.encodeToString(CachedState.serializer(), cached)).apply()

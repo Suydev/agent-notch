@@ -13,6 +13,7 @@ import aiohttp
 
 from .config import Config
 from .models import now_ms
+from .usage import cost_inr
 
 ACTIVE_STATES = {"working", "thinking", "tool"}
 
@@ -39,6 +40,7 @@ class OpenCodeAdapter:
         self.pending_sid: dict[str, str] = {}       # request/form id -> session id
         self.pending_request: dict[str, str] = {}   # session id -> latest permission request id
         self.tool_call_sid: dict[str, str] = {}     # tool call id -> session id
+        self.usage_seen: dict[str, tuple[int, int, int, int, float]] = {}  # sid -> last emitted totals
         self._stop = False
 
     # ── service auth ───────────────────────────────────────────────
@@ -103,6 +105,42 @@ class OpenCodeAdapter:
     def _short(self, text: Any, limit: int = 180) -> str:
         return " ".join(str(text or "").split())[:limit]
 
+    def _emit_usage(self, sid: str, tokens: Any, model_name: str, provider: str, now: int) -> None:
+        """Emit session-level usage delta; first observation is baseline-only (noDay)."""
+        if not isinstance(tokens, dict):
+            return
+        cache = tokens.get("cache") if isinstance(tokens.get("cache"), dict) else {}
+        snap = (
+            int(tokens.get("input") or 0),
+            int(tokens.get("output") or 0) + int(tokens.get("reasoning") or 0),
+            int(cache.get("read") or 0),
+            int(cache.get("write") or 0),
+        )
+        prev = self.usage_seen.get(sid)
+        if prev is None:
+            self.usage_seen[sid] = snap
+            cost, est = cost_inr(model_name, provider, *snap)
+            self.apply_event({"type": "usage.set", "at": now, "data": {
+                "agentId": self._agent_id(sid), "source": "opencode", "sessionId": sid,
+                "model": model_name, "modelProvider": provider, "noDay": True,
+                "inputTokens": snap[0], "outputTokens": snap[1], "cacheReadTokens": snap[2],
+                "cacheWriteTokens": snap[3], "costInr": cost, "estimated": est,
+            }})
+            return
+        if snap == prev:
+            return
+        delta = tuple(max(0, snap[i] - prev[i]) for i in range(4))
+        if not any(delta):
+            return
+        self.usage_seen[sid] = snap
+        cost, est = cost_inr(model_name, provider, *delta)
+        self.apply_event({"type": "usage.add", "at": now, "data": {
+            "agentId": self._agent_id(sid), "source": "opencode", "sessionId": sid,
+            "model": model_name, "modelProvider": provider,
+            "inputTokens": delta[0], "outputTokens": delta[1], "cacheReadTokens": delta[2],
+            "cacheWriteTokens": delta[3], "costInr": cost, "estimated": est,
+        }})
+
     def _ensure_agent(self, sid: str, *, name: str = "", state: str | None = None) -> str:
         aid = self._agent_id(sid)
         meta = self.session_meta.get(sid, {})
@@ -111,7 +149,8 @@ class OpenCodeAdapter:
             "agentId": aid, "source": "opencode", "sessionId": sid,
             "name": name or str(meta.get("title") or sid[:8]),
             "project": Path(cwd).name, "cwd": cwd, "role": "main",
-            "model": str(meta.get("model") or ""), "launch": self._launch(sid, cwd),
+            "model": str(meta.get("model") or ""), "modelProvider": str(meta.get("provider") or ""),
+            "launch": self._launch(sid, cwd),
         }
         if state:
             data["state"] = state
@@ -176,16 +215,19 @@ class OpenCodeAdapter:
             seen_sids.add(sid)
             model = s.get("model") or {}
             model_name = ""
+            provider_name = ""
             if isinstance(model, dict):
                 model_name = str(model.get("id") or "")
-                if not model_name and model.get("providerID"):
-                    model_name = f"{model.get('providerID')}/{model.get('id', '')}"
+                provider_name = str(model.get("providerID") or "")
+                if not model_name and provider_name:
+                    model_name = f"{provider_name}/{model.get('id', '')}"
             elif isinstance(model, str):
                 model_name = model
             self.session_meta[sid] = {
                 "title": s.get("title") or "", "cwd": str(loc), "parentID": s.get("parentID"),
-                "model": model_name, "updated": updated,
+                "model": model_name, "provider": provider_name, "updated": updated,
             }
+            self._emit_usage(sid, s.get("tokens"), model_name, provider_name, now)
             aid = self._agent_id(sid)
             existing = self.reducer.agents.get(aid)
             state = None
@@ -235,6 +277,10 @@ class OpenCodeAdapter:
             if user_prompt:
                 self.apply_event({"type": "agent.upsert", "at": now, "data": {
                     "agentId": aid, "source": "opencode", "sessionId": sid, "userPrompt": user_prompt,
+                }})
+            if text:
+                self.apply_event({"type": "agent.upsert", "at": now, "data": {
+                    "agentId": aid, "source": "opencode", "sessionId": sid, "lastMessage": text,
                 }})
             if is_active and aid in self.reducer.agents:
                 if reasoning:
@@ -345,6 +391,11 @@ class OpenCodeAdapter:
             emit("warning.raised", {"headline": self._short(data.get("message") or "Retrying…")})
         elif etype == "session.execution.succeeded":
             emit("turn.finished", {"outcome": "succeeded", "headline": self._short(data.get("text") or data.get("headline") or "Finished")})
+            if data.get("text"):
+                emit("agent.upsert", {"lastMessage": self._short(data.get("text"), 4000)})
+            if data.get("tokens"):
+                meta = self.session_meta.get(sid, {})
+                self._emit_usage(sid, data.get("tokens"), str(meta.get("model") or ""), str(meta.get("provider") or ""), now)
         elif etype == "session.execution.failed":
             err = data.get("error")
             if isinstance(err, dict):

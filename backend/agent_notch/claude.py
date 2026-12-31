@@ -11,6 +11,7 @@ from typing import Any, Callable
 from .config import Config
 from .models import now_ms
 from .tail import FileTailer
+from .usage import cost_inr, provider_for
 
 ACTIVE = {"working", "thinking", "tool"}
 
@@ -26,6 +27,7 @@ class ClaudeAdapter:
         self.agent_pid: dict[str, int] = {}
         self.dead_counts: dict[str, int] = {}
         self.session_agent: dict[str, str] = {}            # session_id -> main agent id
+        self.seen_usage: dict[str, dict[str, Any]] = {}    # message_id -> usage totals (dedupe streamed records)
 
     # ── helpers ────────────────────────────────────────────────────
     @staticmethod
@@ -70,6 +72,7 @@ class ClaudeAdapter:
             data["name"] = name
         if model:
             data["model"] = model
+            data["modelProvider"] = provider_for(model)
         if state:
             data["state"] = state
         return {"type": "agent.upsert", "at": now_ms(), "data": data}
@@ -156,6 +159,10 @@ class ClaudeAdapter:
             events.append({"type": "turn.finished", "at": now, "data": {
                 "agentId": main_id, "outcome": "succeeded", "headline": headline,
             }})
+            if payload.get("last_assistant_message"):
+                events.append({"type": "agent.upsert", "at": now, "data": {
+                    "agentId": main_id, "lastMessage": self._short(payload.get("last_assistant_message"), 4000),
+                }})
         elif ev == "SessionEnd":
             events.append({"type": "session.ended", "at": now, "data": {"agentId": main_id}})
         return events
@@ -179,6 +186,8 @@ class ClaudeAdapter:
         cwd = str(self.meta.get(session_id, {}).get("cwd") or "/root")
         model = ""
         events: list[dict[str, Any]] = []
+        usage_events: list[dict[str, Any]] = []
+        seen_usage = self.seen_usage.setdefault(agent_id, {})
         for line in lines:
             try:
                 rec = json.loads(line)
@@ -191,8 +200,43 @@ class ClaudeAdapter:
                 continue
             if msg.get("model"):
                 model = str(msg.get("model"))
+            if rec.get("type") == "user":
+                content = msg.get("content")
+                if isinstance(content, str) and content.strip():
+                    prompt = self._short(content, 400)
+                    if prompt:
+                        events.append({"type": "agent.upsert", "at": now_ms(), "data": {
+                            "agentId": agent_id, "source": "claude", "sessionId": session_id, "userPrompt": prompt,
+                        }})
+                continue
             if rec.get("type") != "assistant":
                 continue
+            # Usage: dedupe streamed assistant records by message id, keep the max snapshot.
+            u = msg.get("usage")
+            if isinstance(u, dict) and u:
+                mid = str(msg.get("id") or f"{agent_id}:{rec.get('uuid') or len(seen_usage)}")
+                snap = {
+                    "inputTokens": int(u.get("input_tokens") or 0),
+                    "outputTokens": int(u.get("output_tokens") or 0),
+                    "cacheReadTokens": int(u.get("cache_read_input_tokens") or 0),
+                    "cacheWriteTokens": int(u.get("cache_creation_input_tokens") or 0),
+                }
+                prev = seen_usage.get(mid)
+                if prev is None or (snap["outputTokens"], snap["inputTokens"]) > (prev["outputTokens"], prev["inputTokens"]):
+                    seen_usage[mid] = snap
+                    m = model or (self.reducer.agents[agent_id].model if agent_id in self.reducer.agents else "")
+                    total, est = cost_inr(m, "anthropic", snap["inputTokens"], snap["outputTokens"],
+                                          snap["cacheReadTokens"], snap["cacheWriteTokens"])
+                    usage_events = [{"type": "usage.set", "at": now_ms(), "data": {
+                        "agentId": agent_id, "source": "claude", "sessionId": session_id,
+                        "model": m, "modelProvider": "anthropic",
+                        "inputTokens": sum(x["inputTokens"] for x in seen_usage.values()),
+                        "outputTokens": sum(x["outputTokens"] for x in seen_usage.values()),
+                        "cacheReadTokens": sum(x["cacheReadTokens"] for x in seen_usage.values()),
+                        "cacheWriteTokens": sum(x["cacheWriteTokens"] for x in seen_usage.values()),
+                        "costInr": round(sum(cost_inr(m, "anthropic", x["inputTokens"], x["outputTokens"], x["cacheReadTokens"], x["cacheWriteTokens"])[0] for x in seen_usage.values()), 6),
+                        "estimated": est or any(cost_inr(m, "anthropic", x["inputTokens"], x["outputTokens"], x["cacheReadTokens"], x["cacheWriteTokens"])[1] for x in seen_usage.values()),
+                    }}]
             content = msg.get("content")
             if not isinstance(content, list):
                 continue
@@ -211,14 +255,20 @@ class ClaudeAdapter:
         if model and agent_id in self.reducer.agents:
             events.insert(0, {"type": "agent.upsert", "at": now_ms(), "data": {
                 "agentId": agent_id, "source": "claude", "sessionId": session_id, "model": model,
+                "modelProvider": provider_for(model),
             }})
         if hydrate:
-            # Hydration only fills content, never transitions or attention.
+            # Hydration only fills content/usage, never transitions or attention.
             for e in events:
                 if e["type"] in ("thinking.updated", "text.updated", "agent.upsert"):
                     self.apply_event(e)
+            for e in usage_events:
+                e["data"]["noDay"] = True
+                self.apply_event(e)
             return
         for e in events:
+            self.apply_event(e)
+        for e in usage_events:
             self.apply_event(e)
 
     async def _tail_loop(self) -> None:
