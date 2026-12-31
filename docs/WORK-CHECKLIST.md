@@ -39,3 +39,6 @@ Update this file every build loop. A feature is DONE only when: code committed +
 - Research through Monid free endpoints first (balance ~$0.0007, no paid calls).
 - ADB address changes; reconnect only with user's current address.
 - Commit + push milestones; tag releases v0.x.y; GitHub Actions only (no local Gradle).
+
+## Monid rule (user order)
+- ANY doubt — even the smallest coding/API/design/pricing question — goes to Monid first (discover -> inspect -> run, free endpoints first, maxCost 0 unless user approves). Record findings before deciding.
