@@ -72,6 +72,7 @@ class NotchView(context: Context) : View(context) {
     private val filterRects = mutableListOf<Pair<RectF, String>>()
     private var listRect = RectF()
     private var closeRect = RectF()
+    private var collapseRect = RectF()
     private var headerRect = RectF()
     private var tabAgentsRect = RectF()
     private var tabCostRect = RectF()
@@ -102,7 +103,7 @@ class NotchView(context: Context) : View(context) {
     private var rows = listOf<RowBox>()
     private val baseRowH by lazy { dp(62f) }
     private val rowGap by lazy { dp(8f) }
-    private val detailH by lazy { dp(158f) }
+    private val detailH by lazy { dp(262f) }
 
     // touch state
     private var activeId = -1
@@ -147,6 +148,13 @@ class NotchView(context: Context) : View(context) {
             anchorX = (screenWidth() / 2).toFloat()
             anchorY = (screenHeight() / 2).toFloat()
         }
+        if (Build.VERSION.SDK_INT >= 31) {
+            try {
+                params.setBlurBehindRadius(dp(14f).toInt())
+                params.flags = params.flags or WindowManager.LayoutParams.FLAG_BLUR_BEHIND
+                wm.updateViewLayout(this, params)
+            } catch (_: Exception) {}
+        }
         post { placeInitial() }
         postDelayed(object : Runnable {
             override fun run() {
@@ -185,6 +193,12 @@ class NotchView(context: Context) : View(context) {
         // Keyboard/remote support: take key focus only while the panel is open.
         if (::wm.isInitialized && ::params.isInitialized) {
             try {
+                if (Build.VERSION.SDK_INT >= 31) {
+                    try {
+                        params.setBlurBehindRadius(if (expanded) dp(26f).toInt() else dp(14f).toInt())
+                        params.flags = params.flags or WindowManager.LayoutParams.FLAG_BLUR_BEHIND
+                    } catch (_: Exception) {}
+                }
                 if (expanded) {
                     params.flags = params.flags and WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE.inv()
                     isFocusable = true
@@ -268,7 +282,7 @@ class NotchView(context: Context) : View(context) {
     private fun collapsedW(): Float = (if (edge == "left" || edge == "right") 44f else 196f) * density * scale
     private fun collapsedH(): Float = (if (edge == "left" || edge == "right") 196f else 44f) * density * scale
     private fun panelW(): Float = min(screenWidth() - dp(20f), 420f * density) * min(scale, 1.15f)
-    private fun panelH(): Float = min(screenHeight() - dp(90f), 420f * density) * min(scale, 1.15f)
+    private fun panelH(): Float = min(screenHeight() - dp(80f), 500f * density) * min(scale, 1.15f)
 
     private fun curW(): Float = collapsedW() + (panelW() - collapsedW()) * progress
     private fun curH(): Float = collapsedH() + (panelH() - collapsedH()) * progress
@@ -460,7 +474,7 @@ class NotchView(context: Context) : View(context) {
                     else if (tapCandidate) { performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY); setExpanded(true) }
                 } else if (swiping) {
                     val row = downRow
-                    if (row != null && abs(swipeDx) > dp(48f)) {
+                    if (row != null && abs(swipeDx) > dp(36f)) {
                         performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY)
                         if (swipeDx > 0f) {
                             // Swipe right: pin/unpin (green reveal).
@@ -487,6 +501,7 @@ class NotchView(context: Context) : View(context) {
     }
 
     private fun handleTap(x: Float, y: Float) {
+        if (collapseRect.contains(x, y)) { performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY); setExpanded(false); return }
         if (closeRect.contains(x, y)) { listener?.onCloseNotch(); return }
         if (tabAgentsRect.contains(x, y)) { if (tab != "agents") { tab = "agents"; scrollOffset = 0f; invalidate() }; return }
         if (tabCostRect.contains(x, y)) { if (tab != "cost") { tab = "cost"; scrollOffset = 0f; invalidate() }; return }
@@ -609,25 +624,37 @@ class NotchView(context: Context) : View(context) {
     }
 
     private fun drawGlass(canvas: Canvas, rect: RectF, radius: Float, attached: String?, tone: Int) {
-        // soft layered shadow
+        // Soft layered shadow (deeper for the expanded slab).
         paint.shader = null
         paint.style = Paint.Style.FILL
-        paint.color = 0x33000000
-        canvas.drawRoundRect(rect.left, rect.top + dp(6f), rect.right, rect.bottom + dp(8f), radius, radius, paint)
-        paint.color = 0x1F000000
-        canvas.drawRoundRect(rect.left - dp(2f), rect.top + dp(2f), rect.right + dp(2f), rect.bottom + dp(12f), radius, radius, paint)
+        paint.color = 0x3A000000
+        canvas.drawRoundRect(rect.left, rect.top + dp(8f), rect.right, rect.bottom + dp(10f), radius, radius, paint)
+        paint.color = 0x24000000
+        canvas.drawRoundRect(rect.left - dp(3f), rect.top + dp(3f), rect.right + dp(3f), rect.bottom + dp(16f), radius, radius, paint)
 
-        // frosted body (measured frost formula, adapted for dark live UI)
+        // Translucent tinted glass body: the wallpaper / app behind stays visible.
         val body = RectF(rect)
-        paint.color = 0xE60E131A.toInt()
-        val grad = LinearGradient(0f, body.top, 0f, body.bottom, 0xF21A1F28.toInt(), 0xF205070A.toInt(), Shader.TileMode.CLAMP)
+        paint.color = 0xCC0E131A.toInt()
+        val grad = LinearGradient(0f, body.top, 0f, body.bottom,
+            0xD41C222C.toInt(), 0xC4090C11.toInt(), Shader.TileMode.CLAMP)
         paint.shader = grad
         canvas.drawRoundRect(body, radius, radius, paint)
         paint.shader = null
 
-        // attached side squared off
+        // Diagonal specular sheen (top-left light catch).
+        val sheen = LinearGradient(body.left, body.top, body.right, body.bottom,
+            0x1FFFFFFF, 0x05FFFFFF, Shader.TileMode.CLAMP)
+        paint.shader = sheen
+        canvas.drawRoundRect(body, radius, radius, paint)
+        paint.shader = null
+
+        // Attached edge: keep straight sides, no rounding on that edge.
         if (attached != null) {
-            paint.color = if (attached == "top") 0xF2121720.toInt() else if (attached == "bottom") 0xF205070A.toInt() else 0xF20C1118.toInt()
+            paint.color = when (attached) {
+                "top" -> 0xD4161B23.toInt()
+                "bottom" -> 0xC4090C11.toInt()
+                else -> 0xCC10151C.toInt()
+            }
             when (attached) {
                 "top" -> canvas.drawRect(body.left, body.top, body.right, body.top + radius, paint)
                 "bottom" -> canvas.drawRect(body.left, body.bottom - radius, body.right, body.bottom, paint)
@@ -636,27 +663,44 @@ class NotchView(context: Context) : View(context) {
             }
         }
 
-        // white rim + inner lips
-        stroke.color = 0x80FFFFFF.toInt(); stroke.strokeWidth = dp(1.1f); stroke.style = Paint.Style.STROKE
+        // Top inner light lip: a soft white band fading into the glass.
+        val lipH = dp(34f)
+        val lip = LinearGradient(0f, body.top, 0f, body.top + lipH,
+            0x2EFFFFFF, 0x00FFFFFF, Shader.TileMode.CLAMP)
+        paint.shader = lip
+        canvas.save()
+        val clip = Path().apply { addRoundRect(body, radius, radius, Path.Direction.CW) }
+        canvas.clipPath(clip)
+        canvas.drawRect(body.left, body.top, body.right, body.top + lipH, paint)
+        // Bottom inner glow
+        val glow = LinearGradient(0f, body.bottom - dp(26f), 0f, body.bottom,
+            0x00FFFFFF, 0x16FFFFFF, Shader.TileMode.CLAMP)
+        paint.shader = glow
+        canvas.drawRect(body.left, body.bottom - dp(26f), body.right, body.bottom, paint)
+        paint.shader = null
+        canvas.restore()
+
+        // Specular rim + inner hairline.
+        stroke.style = Paint.Style.STROKE
+        stroke.color = 0x66FFFFFF; stroke.strokeWidth = dp(1.2f)
         canvas.drawRoundRect(RectF(body.left + dp(0.6f), body.top + dp(0.6f), body.right - dp(0.6f), body.bottom - dp(0.6f)), radius - dp(0.6f), radius - dp(0.6f), stroke)
-        stroke.color = 0x38FFFFFF; stroke.strokeWidth = dp(1.6f)
-        canvas.drawLine(body.left + radius, body.top + dp(2.2f), body.right - radius, body.top + dp(2.2f), stroke)
-        stroke.color = 0x1FFFFFFF; stroke.strokeWidth = dp(2.2f)
-        canvas.drawLine(body.left + radius, body.bottom - dp(2.6f), body.right - radius, body.bottom - dp(2.6f), stroke)
+        stroke.color = 0x24FFFFFF; stroke.strokeWidth = dp(1f)
+        canvas.drawRoundRect(RectF(body.left + dp(2.4f), body.top + dp(2.4f), body.right - dp(2.4f), body.bottom - dp(2.4f)), (radius - dp(2.4f)).coerceAtLeast(0f), (radius - dp(2.4f)).coerceAtLeast(0f), stroke)
+        // Hide rim on the attached edge
         if (attached != null) {
-            // hide rim on the attached edge
-            paint.shader = null; paint.style = Paint.Style.FILL
-            paint.color = 0xFF000000.toInt()
-            val cover = dp(2.5f)
+            paint.shader = null; paint.style = Paint.Style.FILL; paint.color = 0xD4161B23.toInt()
+            val c = dp(2f)
             when (attached) {
-                "top" -> canvas.drawRect(body.left - 1, body.top - 1, body.right + 1, body.top + cover, Paint().apply { color = 0x00000000 })
-                else -> {}
+                "top" -> canvas.drawRect(body.left, body.top, body.right, body.top + c, paint)
+                "bottom" -> canvas.drawRect(body.left, body.bottom - c, body.right, body.bottom, paint)
+                "left" -> canvas.drawRect(body.left, body.top, body.left + c, body.bottom, paint)
+                "right" -> canvas.drawRect(body.right - c, body.top, body.right, body.bottom, paint)
             }
         }
-        // status accent glow inside
+        // Status accent glow inside top edge
         paint.style = Paint.Style.FILL
-        paint.color = (tone and 0x00FFFFFF) or 0x22000000
-        canvas.drawRoundRect(RectF(body.left + dp(1.2f), body.top + dp(1.2f), body.right - dp(1.2f), body.top + dp(1.2f) + dp(2f)), dp(1f), dp(1f), paint)
+        paint.color = (tone and 0x00FFFFFF) or 0x2A000000
+        canvas.drawRoundRect(RectF(body.left + dp(radius * 0.6f), body.top + dp(1f), body.right - dp(radius * 0.6f), body.top + dp(2.6f)), dp(1f), dp(1f), paint)
     }
 
     private fun drawSignal(canvas: Canvas, cx: Float, cy: Float, overall: String, color: Int) {
@@ -810,6 +854,12 @@ class NotchView(context: Context) : View(context) {
         }
     }
 
+    private fun shortModel(m: String): String {
+        val base = m.substringAfterLast('/')
+        val trimmed = base.removePrefix("deepseek").removePrefix("claude-")
+        return if (trimmed.length > 16) trimmed.take(15) + "…" else trimmed
+    }
+
     private fun fmtTokens(n: Int): String = when {
         n >= 1_000_000 -> String.format("%.1fM", n / 1_000_000.0)
         n >= 1_000 -> String.format("%.1fk", n / 1000.0)
@@ -831,14 +881,14 @@ class NotchView(context: Context) : View(context) {
     // ── panel ─────────────────────────────────────────────────────
     private fun drawPanel(canvas: Canvas, rect: RectF, overall: String) {
         val (tone, toneTxt, _) = colorFor(overall)
-        val radius = dp(20f)
+        val radius = dp(24f)
         drawGlass(canvas, rect, radius, edge.takeIf { it != "floating" }, tone)
         val s = snapshot
-        val headerH = dp(54f)
+        val headerH = dp(56f)
         headerRect.set(rect.left, rect.top, rect.right, rect.top + headerH)
         val cy = rect.top + headerH / 2f
         val count = if (s == null) "–" else s.agents.size.toString()
-        val left = rect.left + dp(16f)
+        val left = rect.left + dp(18f)
         setText(24f, 0xFFF5F5F7.toInt(), bold)
         val cw = paint.measureText(count)
         drawTextAt(canvas, count, left, cy - dp(1f), 24f, 0xFFF5F5F7.toInt(), bold)
@@ -850,22 +900,30 @@ class NotchView(context: Context) : View(context) {
             else -> buildSummary(s)
         }
         drawCaps(canvas, "AGENTS", lx, cy - dp(8f), 8f, 0xFF6E6E78.toInt())
-        drawTextAt(canvas, ellipsize(sub, rect.right - dp(112f) - lx, 10.5f, sans), lx, cy + dp(8f), 10.5f, toneTxt, sans)
+        drawTextAt(canvas, ellipsize(sub, rect.right - dp(148f) - lx, 10.5f, sans), lx, cy + dp(8f), 10.5f, toneTxt, sans)
+        // Close (collapse) button: 44dp touch target, 30dp visual circle with ×
+        val closeBtn = RectF(rect.right - dp(12f) - dp(44f), cy - dp(22f), rect.right - dp(12f), cy + dp(22f))
+        collapseRect.set(closeBtn)
+        val dot = dp(15f)
+        val cxc = closeBtn.centerX(); val cyc = closeBtn.centerY()
+        paint.style = Paint.Style.FILL; paint.shader = null; paint.color = 0x1FFFFFFF
+        canvas.drawCircle(cxc, cyc, dot, paint)
+        stroke.color = 0xFFF5F5F7.toInt(); stroke.strokeWidth = dp(1.8f); stroke.style = Paint.Style.STROKE; stroke.strokeCap = Paint.Cap.ROUND
+        val xr = dp(4.6f)
+        canvas.drawLine(cxc - xr, cyc - xr, cxc + xr, cyc + xr, stroke)
+        canvas.drawLine(cxc + xr, cyc - xr, cxc - xr, cyc + xr, stroke)
+        // Live connection readout left of the close button
         val live = liveLabel()
         val liveColor = when {
             live == "LIVE" -> 0xFF30D158.toInt()
             live.startsWith("STALE") || live == "CONNECTING" -> 0xFFFFD60A.toInt()
             else -> 0xFF8E8E93.toInt()
         }
-        drawTextAt(canvas, live, rect.right - dp(38f), cy - dp(1f), 8f, liveColor, mono, Paint.Align.RIGHT, true)
+        drawTextAt(canvas, live, closeBtn.left - dp(10f), cy - dp(1f), 8f, liveColor, mono, Paint.Align.RIGHT, true)
         setText(8f, liveColor, mono, Paint.Align.RIGHT, true)
         val liveW = paint.measureText(live)
         paint.style = Paint.Style.FILL; paint.shader = null; paint.color = liveColor
-        canvas.drawCircle(rect.right - dp(38f) - liveW - dp(7f), cy - dp(1f), dp(2.4f), paint)
-        stroke.color = 0xFFA1A1AA.toInt(); stroke.strokeWidth = dp(1.8f); stroke.strokeCap = Paint.Cap.ROUND
-        val chx = rect.right - dp(22f)
-        canvas.drawLine(chx - dp(5f), cy + dp(2f), chx, cy - dp(4f), stroke)
-        canvas.drawLine(chx, cy - dp(4f), chx + dp(5f), cy + dp(2f), stroke)
+        canvas.drawCircle(closeBtn.left - dp(10f) - liveW - dp(7f), cy - dp(1f), dp(2.4f), paint)
 
         // Tabs: Agents | Cost
         val tabY = rect.top + headerH + dp(4f)
@@ -1040,11 +1098,11 @@ class NotchView(context: Context) : View(context) {
             if (swipeDx < 0f) {
                 paint.color = 0xFFFF453A.toInt()
                 canvas.drawRoundRect(rr, dp(13f), dp(13f), paint)
-                drawTextAt(canvas, if (abs(swipeDx) > dp(48f)) "DISMISS" else "→", rr.right - dp(16f), rr.top + dp(31f), 10f, 0xFFFFFFFF.toInt(), bold, Paint.Align.RIGHT)
+                drawTextAt(canvas, if (abs(swipeDx) > dp(36f)) "DISMISS" else "→", rr.right - dp(16f), rr.top + dp(31f), 10f, 0xFFFFFFFF.toInt(), bold, Paint.Align.RIGHT)
             } else {
                 paint.color = 0xFF30D158.toInt()
                 canvas.drawRoundRect(rr, dp(13f), dp(13f), paint)
-                drawTextAt(canvas, if (abs(swipeDx) > dp(48f)) (if (pinned) "UNPIN" else "PIN") else "←", rr.left + dp(16f), rr.top + dp(31f), 10f, 0xFF06090D.toInt(), bold, Paint.Align.LEFT)
+                drawTextAt(canvas, if (abs(swipeDx) > dp(36f)) (if (pinned) "UNPIN" else "PIN") else "←", rr.left + dp(16f), rr.top + dp(31f), 10f, 0xFF06090D.toInt(), bold, Paint.Align.LEFT)
             }
         }
         val shift = if (swipeActive) swipeDx else 0f
@@ -1082,9 +1140,9 @@ class NotchView(context: Context) : View(context) {
         drawTextAt(canvas, a.title, titleX, ny, 12.5f, if (dim) 0x99F5F5F7.toInt() else 0xFFF5F5F7.toInt(), bold)
         setText(12.5f, 0xFFF5F5F7.toInt(), bold)
         val titleW = paint.measureText(a.title)
-        val model = a.model.ifBlank { "" }
-        val modelW = if (model.isBlank()) 0f else { setText(9.5f, 0xFF6E6E78.toInt(), mono, Paint.Align.RIGHT, true); paint.measureText(model) }
-        if (model.isNotBlank()) drawTextAt(canvas, model, rr.right - dp(12f), ny, 9.5f, 0xFF6E6E78.toInt(), mono, Paint.Align.RIGHT, true)
+        val model = shortModel(a.model)
+        val modelW = if (model.isBlank()) 0f else { setText(9f, 0xFF6E6E78.toInt(), mono, Paint.Align.RIGHT, true); paint.measureText(model) }
+        if (model.isNotBlank()) drawTextAt(canvas, model, rr.right - dp(12f), ny, 9f, 0xFF6E6E78.toInt(), mono, Paint.Align.RIGHT, true)
         val elapsedMs = when {
             waiting || soft || error -> (a.completedAt ?: a.updatedAt) - a.startedAt
             else -> System.currentTimeMillis() - a.startedAt
@@ -1183,7 +1241,7 @@ class NotchView(context: Context) : View(context) {
             drawCaps(canvas, label, x, y, 7.5f, 0xFF6E6E78.toInt())
             y += dp(10f)
             val text = value.ifBlank { "—" }
-            val lineH = dp(12f)
+            val lineH = dp(11.5f)
             var start = 0
             var lines = 0
             while (start < text.length && lines < maxLines) {
@@ -1211,7 +1269,7 @@ class NotchView(context: Context) : View(context) {
         val command = listOf(a.currentTool, a.currentCommand).filter { it.isNotBlank() }.joinToString("  ")
         section("CURRENT COMMAND / TOOL", command, 1, 0xFFF5F5F7.toInt())
         section("LAST ASSISTANT MESSAGE", a.lastMessage, 2, 0xFFF5F5F7.toInt())
-        if (a.thinking.isNotBlank() && a.thinking != a.lastMessage) section("THINKING", a.thinking, 2, 0xFFA1A1AA.toInt())
+        if (a.thinking.isNotBlank() && a.thinking != a.lastMessage && a.state == "thinking") section("THINKING", a.thinking, 2, 0xFFA1A1AA.toInt())
         section("USER PROMPT", a.userPrompt.ifBlank { a.lastPrompt }, 2, 0xFFA1A1AA.toInt())
         // Subagent tree: agents whose parentId == a.id
         val kids = (snapshot?.agents ?: emptyList()).filter { it.parentId == a.id }
@@ -1228,7 +1286,7 @@ class NotchView(context: Context) : View(context) {
         section("TOKENS · COST", usageTxt, 1, 0xFF7EE8BC.toInt())
 
         // Action buttons row: Open Termux | Ack | Pin | Mute
-        val btnH = dp(28f)
+        val btnH = dp(30f)
         val by = r.bottom - dp(8f) - btnH
         val gap = dp(6f)
         val bw = (w - gap * 3) / 4f
