@@ -113,6 +113,11 @@ class NotchView(context: Context) : View(context) {
             anchorY = (screenHeight() / 2).toFloat()
         }
         post { placeInitial() }
+        postDelayed(object : Runnable {
+            override fun run() {
+                if (isAttachedToWindow) { invalidate(); postDelayed(this, 5000L) }
+            }
+        }, 5000L)
     }
 
     fun updateState(next: BridgeSnapshot?, nextConnection: String) {
@@ -533,6 +538,15 @@ class NotchView(context: Context) : View(context) {
         }
     }
 
+    private fun liveLabel(): String {
+        if (connection == "connecting") return "CONNECTING"
+        if (connection != "connected") return "OFFLINE"
+        val generated = snapshot?.generatedAt ?: 0L
+        if (generated <= 0L) return "LIVE"
+        val ageSec = ((System.currentTimeMillis() - generated) / 1000L).coerceAtLeast(0L)
+        return if (ageSec <= 10L) "LIVE" else "STALE ${ageSec}s"
+    }
+
     private fun buildSummary(s: BridgeSnapshot): String {
         val working = s.agents.count { it.isActive }
         val waiting = s.agents.count { it.isWaiting }
@@ -582,7 +596,19 @@ class NotchView(context: Context) : View(context) {
             else -> buildSummary(s)
         }
         drawCaps(canvas, "AGENTS", lx, cy - dp(8f), 8f, 0xFF6E6E78.toInt())
-        drawTextAt(canvas, ellipsize(sub, rect.right - dp(42f) - lx, 10.5f, sans), lx, cy + dp(8f), 10.5f, toneTxt, sans)
+        drawTextAt(canvas, ellipsize(sub, rect.right - dp(112f) - lx, 10.5f, sans), lx, cy + dp(8f), 10.5f, toneTxt, sans)
+        // live connection readout (real-time SSE state, not a static label)
+        val live = liveLabel()
+        val liveColor = when {
+            live == "LIVE" -> 0xFF30D158.toInt()
+            live.startsWith("STALE") || live == "CONNECTING" -> 0xFFFFD60A.toInt()
+            else -> 0xFF8E8E93.toInt()
+        }
+        drawTextAt(canvas, live, rect.right - dp(38f), cy - dp(1f), 8f, liveColor, mono, Paint.Align.RIGHT, true)
+        setText(8f, liveColor, mono, Paint.Align.RIGHT, true)
+        val liveW = paint.measureText(live)
+        paint.style = Paint.Style.FILL; paint.shader = null; paint.color = liveColor
+        canvas.drawCircle(rect.right - dp(38f) - liveW - dp(7f), cy - dp(1f), dp(2.4f), paint)
         // chevron up
         stroke.color = 0xFFA1A1AA.toInt(); stroke.strokeWidth = dp(1.8f); stroke.strokeCap = Paint.Cap.ROUND
         val chx = rect.right - dp(22f)
