@@ -339,6 +339,11 @@ class NotchView(context: Context) : View(context) {
             return true
         }
         when (event.actionMasked) {
+            MotionEvent.ACTION_OUTSIDE -> {
+                // Tapping anywhere outside the expanded panel (another app, empty area) closes it.
+                if (expanded) { setExpanded(false); return true }
+                return false
+            }
             MotionEvent.ACTION_DOWN -> {
                 activeId = event.getPointerId(0)
                 downRawX = event.rawX; downRawY = event.rawY
