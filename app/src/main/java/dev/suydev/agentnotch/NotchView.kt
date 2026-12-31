@@ -222,7 +222,7 @@ class NotchView(context: Context) : View(context) {
             if (keyCode == KeyEvent.KEYCODE_DEL) { searchQuery = searchQuery.dropLast(1); invalidate(); return true }
             if (keyCode == KeyEvent.KEYCODE_ENTER || keyCode == KeyEvent.KEYCODE_NUMPAD_ENTER) { searchOpen = false; invalidate(); return true }
             if (keyCode == KeyEvent.KEYCODE_ESCAPE) { searchOpen = false; searchQuery = ""; invalidate(); return true }
-            val ch = event.unicodeChar().toChar()
+            val ch = event.unicodeChar.toChar()
             if (!ch.isISOControl() && ch != '\u0000') {
                 if (searchQuery.length < 40) searchQuery += ch
                 invalidate()
@@ -1220,7 +1220,7 @@ class NotchView(context: Context) : View(context) {
                 val st = when { k.isError -> "!"; k.isWaiting -> "?"; k.isActive -> "●"; else -> "✓" }
                 "$st ${k.displayName}"
             }
-            section("SUBAGENTS (${kids.size})", tree)
+            section("SUBAGENTS (${kids.size})", tree, 2, 0xFF5AC8FA.toInt())
         }
         // Usage row
         val u = a.usage
@@ -1299,7 +1299,7 @@ class NotchView(context: Context) : View(context) {
         val totalModelCost = max(1e-9, models.sumOf { it.value.costInr })
         for ((name, m) in models) {
             val label = name.substringAfterLast('/')
-            drawTextAt(canvas, ellipsize(label, w - dp(76f), 10f, mono, true), x, y + dp(6f), 10f, 0xFFF5F5F7.toInt(), mono, true)
+            drawTextAt(canvas, ellipsize(label, w - dp(76f), 10f, mono, true), x, y + dp(6f), 10f, 0xFFF5F5F7.toInt(), mono, Paint.Align.LEFT, true)
             drawTextAt(canvas, fmtInr(m.costInr), x + w, y + dp(6f), 10f, 0xFF7EE8BC.toInt(), mono, Paint.Align.RIGHT, true)
             val frac = (m.costInr / totalModelCost).toFloat()
             paint.color = 0x1FFFFFFF
@@ -1323,7 +1323,7 @@ class NotchView(context: Context) : View(context) {
             val nm = ac.name.ifBlank { "agent" }
             drawTextAt(canvas, ellipsize(nm, w * 0.55f, 10.5f, bold), x, y + dp(7f), 10.5f, 0xFFF5F5F7.toInt(), bold)
             val detail = "${fmtTokens(ac.inputTokens + ac.outputTokens)} tok · " + ac.model.substringAfterLast('/').take(18)
-            drawTextAt(canvas, ellipsize(detail, w * 0.5f, 8.5f, mono, true), x, y + dp(19f), 8.5f, 0xFF6E6E78.toInt(), mono, true)
+            drawTextAt(canvas, ellipsize(detail, w * 0.5f, 8.5f, mono, true), x, y + dp(19f), 8.5f, 0xFF6E6E78.toInt(), mono, Paint.Align.LEFT, true)
             drawTextAt(canvas, fmtInr(ac.costInr), x + w, y + dp(9f), 11f, 0xFF7EE8BC.toInt(), mono, Paint.Align.RIGHT, true)
             y += dp(30f)
         }
