@@ -13,6 +13,7 @@ import android.graphics.Typeface
 import android.graphics.drawable.Drawable
 import android.os.Build
 import android.view.Gravity
+import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.ScaleGestureDetector
 import android.view.View
@@ -149,7 +150,52 @@ class NotchView(context: Context) : View(context) {
             start()
         }
         if (!next) scrollOffset = 0f
+        // Keyboard/remote support: take key focus only while the panel is open.
+        if (::wm.isInitialized && ::params.isInitialized) {
+            try {
+                if (expanded) {
+                    params.flags = params.flags and WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE.inv()
+                    isFocusable = true
+                    isFocusableInTouchMode = true
+                    requestFocus()
+                } else {
+                    params.flags = params.flags or WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+                    clearFocus()
+                }
+                wm.updateViewLayout(this, params)
+            } catch (_: Exception) {}
+        }
         invalidate()
+    }
+
+    private fun scrollListBy(delta: Float) {
+        scrollOffset = (scrollOffset + delta).coerceIn(0f, maxScroll)
+        invalidate()
+    }
+
+    override fun onGenericMotionEvent(event: MotionEvent): Boolean {
+        if (expanded && event.action == MotionEvent.ACTION_SCROLL) {
+            val dy = event.getAxisValue(MotionEvent.AXIS_VSCROLL)
+            if (dy != 0f) {
+                scrollListBy(-dy * dp(56f))
+                return true
+            }
+        }
+        return super.onGenericMotionEvent(event)
+    }
+
+    override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
+        if (!expanded) return super.onKeyDown(keyCode, event)
+        return when (keyCode) {
+            KeyEvent.KEYCODE_DPAD_DOWN, KeyEvent.KEYCODE_PAGE_DOWN -> { scrollListBy(dp(64f)); true }
+            KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_PAGE_UP -> { scrollListBy(-dp(64f)); true }
+            KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_NUMPAD_ENTER -> {
+                rowRects.firstOrNull()?.second?.let { listener?.onOpenAgent(it) }
+                true
+            }
+            KeyEvent.KEYCODE_BACK, KeyEvent.KEYCODE_ESCAPE -> { setExpanded(false); true }
+            else -> super.onKeyDown(keyCode, event)
+        }
     }
 
     // ── sizing ────────────────────────────────────────────────────
