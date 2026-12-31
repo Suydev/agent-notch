@@ -47,6 +47,8 @@ Grant the app **Run commands in Termux environment** (`com.termux.permission.RUN
 
 ## Install the app
 
+**Latest APK:** https://github.com/Suydev/agent-notch/releases/tag/v0.1.0 (`app-debug.apk`)
+
 1. Download `app-debug.apk` from the latest GitHub Actions run or Release.
 2. Allow **Display over other apps**, **Notifications**, **Run commands in Termux environment**, and set battery usage to **Unrestricted**.
 3. On ColorOS/OPPO also enable **Auto launch**, **Allow foreground activity**, **Allow background activity**, and lock the app in Recents.
