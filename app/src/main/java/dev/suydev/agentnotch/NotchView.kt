@@ -66,6 +66,8 @@ class NotchView(context: Context) : View(context) {
     private var headerRect = RectF()
     private var empty = false
     private var maxScroll = 0f
+    private var snapHint: String? = null
+    private val snapThreshold by lazy { dp(96f) }
 
     // touch state
     private var activeId = -1
@@ -226,15 +228,12 @@ class NotchView(context: Context) : View(context) {
         val sw = screenWidth().toFloat(); val sh = screenHeight().toFloat()
         val cx = params.x + width / 2f
         val cy = params.y + height / 2f
-        val top = topInset().toFloat(); val bottom = bottomInset().toFloat()
-        val dTop = cy - top; val dBottom = sh - bottom - cy; val dLeft = cx; val dRight = sw - cx
-        val threshold = dp(72f)
-        val nearest = listOf("top" to dTop, "bottom" to dBottom, "left" to dLeft, "right" to dRight)
-            .filter { it.second in 0f..threshold }.minByOrNull { it.second }?.first
+        val nearest = nearestEdgeFor(cx, cy)
         if (nearest != null) {
             edge = nearest
             if (nearest == "top" || nearest == "bottom") anchorX = cx else anchorY = cy
             prefs.edge = edge
+            performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY)
             animateToAnchor()
         } else {
             edge = "floating"
@@ -243,6 +242,14 @@ class NotchView(context: Context) : View(context) {
             prefs.posX = cx.toInt(); prefs.posY = cy.toInt()
         }
         invalidate()
+    }
+
+    private fun nearestEdgeFor(cx: Float, cy: Float): String? {
+        val sw = screenWidth().toFloat(); val sh = screenHeight().toFloat()
+        val top = topInset().toFloat(); val bottom = bottomInset().toFloat()
+        val dTop = cy - top; val dBottom = sh - bottom - cy; val dLeft = cx; val dRight = sw - cx
+        return listOf("top" to dTop, "bottom" to dBottom, "left" to dLeft, "right" to dRight)
+            .filter { it.second in 0f..snapThreshold }.minByOrNull { it.second }?.first
     }
 
     private fun animateToAnchor() {
@@ -305,6 +312,8 @@ class NotchView(context: Context) : View(context) {
                         params.y = (params.y + dy).roundToInt().coerceIn(topInset(), max(topInset(), sh - bottomInset() - height))
                         try { wm.updateViewLayout(this, params) } catch (_: Exception) {}
                         moved = true
+                        val hint = nearestEdgeFor(params.x + width / 2f, params.y + height / 2f)
+                        if (hint != snapHint) { snapHint = hint; invalidate() }
                     }
                 } else if (downInList) {
                     if (!scrolling && abs(event.rawY - downRawY) > touchSlop) { scrolling = true; tapCandidate = false }
@@ -329,10 +338,11 @@ class NotchView(context: Context) : View(context) {
                 return true
             }
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                if (event.actionMasked == MotionEvent.ACTION_CANCEL) { dragging = false; scrolling = false; return true }
+                if (event.actionMasked == MotionEvent.ACTION_CANCEL) { dragging = false; scrolling = false; snapHint = null; invalidate(); return true }
+                snapHint = null
                 if (!expanded) {
-                    if (dragging) { snapOrFloat(); dragging = false }
-                    else if (tapCandidate) setExpanded(true)
+                    if (dragging) { snapOrFloat(); dragging = false; invalidate() }
+                    else if (tapCandidate) { performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY); setExpanded(true) }
                 } else if (tapCandidate && progress > 0.8f) {
                     handleTap(event.x, event.y)
                 }
@@ -729,6 +739,18 @@ class NotchView(context: Context) : View(context) {
         }
     }
 
+    private fun drawSnapHint(canvas: Canvas, w: Float, h: Float, hint: String, tone: Int) {
+        paint.shader = null; paint.style = Paint.Style.FILL
+        paint.color = (tone and 0x00FFFFFF) or (0xCC000000).toInt()
+        val r = dp(3f)
+        when (hint) {
+            "top" -> canvas.drawRoundRect(dp(10f), 0f, w - dp(10f), dp(4f), r, r, paint)
+            "bottom" -> canvas.drawRoundRect(dp(10f), h - dp(4f), w - dp(10f), h, r, r, paint)
+            "left" -> canvas.drawRoundRect(0f, dp(10f), dp(4f), h - dp(10f), r, r, paint)
+            "right" -> canvas.drawRoundRect(w - dp(4f), dp(10f), w, h - dp(10f), r, r, paint)
+        }
+    }
+
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
         if (!::wm.isInitialized) return
@@ -745,5 +767,6 @@ class NotchView(context: Context) : View(context) {
             paint.color = ((1f - progress).coerceIn(0f, 1f) * 180).toInt() shl 24
             canvas.drawRoundRect(rect, dp(20f), dp(20f), paint)
         }
+        snapHint?.let { drawSnapHint(canvas, w, h, it, colorFor(overall).first) }
     }
 }
