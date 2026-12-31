@@ -38,8 +38,8 @@ class Config:
     termux_notify: Path = Path("/data/data/com.termux/files/usr/bin/termux-notification")
     recent_ms: int = 24 * 60 * 60 * 1000
     reconcile_seconds: float = 7.0
-    tail_poll_seconds: float = 0.5
-    registry_poll_seconds: float = 1.5
+    tail_poll_seconds: float = 0.25
+    registry_poll_seconds: float = 1.0
     snapshot_hz: float = 5.0
     notification_grace_seconds: float = 10.0
     disable_notifications: bool = False

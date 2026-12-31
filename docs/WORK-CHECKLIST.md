@@ -20,7 +20,7 @@ Update this file every build loop. A feature is DONE only when: code committed +
 - [ ] Cost dashboard: Sarvam/model pricing researched via Monid free endpoints; Agents | Cost tabs; today / session / per-agent / per-model; daily budget
 - [ ] Filters: Needs you / Running / Done / All; search; mute agent
 - [ ] Notification actions: Mark seen, Open Termux, Mute
-- [ ] Latency audit: SSE immediate on transitions, reasoning coalesced <=5Hz, hooks immediate, transcript tail 0.25s, hub heartbeat
+- [x] Latency: transcript tail 0.25s, registry poll 1.0s, hooks immediate, SSE snapshot push <=5Hz (hub coalesce 40ms + 200ms min interval), heartbeat 12s
 - [ ] Backend enrich snapshot: currentCommand, currentTool, lastMessage, lastPrompt, subagents[], usage tokens, cost, model/provider
 - [ ] Unit tests for new reducer/usage logic; GitHub Actions green
 - [ ] ADB install + device test: swipe, expand, pin, cost, Termux open, outside close, background restart
