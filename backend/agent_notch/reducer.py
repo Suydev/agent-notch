@@ -325,14 +325,19 @@ class Reducer:
     def snapshot(self) -> dict[str, Any]:
         priority = {"error": 0, "blocked": 1, "soft": 2, "none": 3}
         visible = [a for a in self.agents.values() if not (a.state == "idle" and a.attention == "none")]
-        agents = sorted(
-            visible,
-            key=lambda a: (
-                priority.get(a.attention, 3),
-                0 if a.state in ACTIVE_STATES else 1,
-                -(a.updated_at or 0),
-            ),
-        )
+        def _rank(a):
+            # Running agents first, then waiting/error, then finished/done at the bottom.
+            if a.state in ACTIVE_STATES:
+                bucket = 0
+            elif a.attention in ("blocked", "error"):
+                bucket = 1
+            elif a.attention == "soft" or a.state in ("done", "warning", "error"):
+                bucket = 2
+            else:
+                bucket = 3
+            return (bucket, priority.get(a.attention, 3), -(a.updated_at or 0))
+
+        agents = sorted(visible, key=_rank)
         st = self.state
         st.revision = self.revision
         st.generated_at = now_ms()
