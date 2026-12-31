@@ -2,7 +2,7 @@
 
 Update this file every build loop. A feature is DONE only when: code committed + pushed + GitHub Actions APK green + tested (bridge tests / ADB device when available).
 
-## Live now (v0.3.2)
+## Live now (v0.4.0)
 - [x] Dual OpenCode sources: Termux 49374 + Ubuntu 49375, live-only snapshot
 - [x] Claude hooks + registry + transcript tail; idle can't flip to thinking
 - [x] Bridge on 0.0.0.0, ports 49376–49379 with app rotation
@@ -24,7 +24,7 @@ Update this file every build loop. A feature is DONE only when: code committed +
 - [x] Notification actions: Mark seen, Open Termux, Mute
 - [x] Latency: transcript tail 0.25s, registry poll 1.0s, hooks immediate, SSE snapshot push <=5Hz (hub coalesce 40ms + 200ms min interval), heartbeat 12s
 - [x] Backend enrich snapshot: currentCommand, currentTool, lastMessage, lastPrompt, subagents[], usage tokens, cost, model/provider
-- [x] Unit tests for new reducer/usage logic (24 tests pass locally); GitHub Actions green (see CI)
+- [x] Unit tests for new reducer/usage logic (24 tests pass locally); GitHub Actions green (`52959447469`)
 - [ ] ADB install + device test: swipe, expand, pin, cost, Termux open, outside close, background restart (no device attached in this session)
 - [x] Update README + docs/PLAN.md + release notes v0.4.0
 
