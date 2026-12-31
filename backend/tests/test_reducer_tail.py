@@ -10,7 +10,27 @@ from agent_notch.tail import FileTailer
 class ReducerTests(unittest.TestCase):
     def setUp(self):
         self.r = Reducer()
+        self.r.apply({"type": "source.status", "data": {"source": "opencode", "status": "connected"}})
         self.r.apply({"type": "agent.upsert", "data": {"agentId": "claude:a", "source": "claude", "sessionId": "a", "name": "main"}})
+
+    def test_degraded_source_is_never_green(self):
+        self.r.apply({"type": "source.status", "data": {"source": "opencode", "status": "degraded"}})
+        self.assertEqual(self.r.snapshot()["overall"], "attention")
+
+    def test_late_transcript_content_does_not_resurrect_idle(self):
+        self.r.apply({"type": "agent.upsert", "data": {"agentId": "claude:idle", "source": "claude", "sessionId": "idle", "state": "idle"}})
+        self.r.apply({"type": "thinking.updated", "data": {"agentId": "claude:idle", "text": "old thought"}})
+        self.r.apply({"type": "text.updated", "data": {"agentId": "claude:idle", "text": "old answer"}})
+        a = self.r.agents["claude:idle"]
+        self.assertEqual(a.state, "idle")
+        self.assertEqual(a.attention, "none")
+
+    def test_late_content_after_stop_keeps_done_attention(self):
+        self.r.apply({"type": "turn.finished", "data": {"agentId": "claude:a", "outcome": "succeeded"}})
+        self.r.apply({"type": "text.updated", "data": {"agentId": "claude:a", "text": "late final text"}})
+        a = self.r.agents["claude:a"]
+        self.assertEqual(a.state, "done")
+        self.assertEqual(a.attention, "soft")
 
     def test_working_is_green(self):
         self.r.apply({"type": "turn.started", "data": {"agentId": "claude:a", "prompt": "Do the thing"}})

@@ -110,6 +110,13 @@ class MainActivity : Activity() {
             toast("Agent Notch closed")
         })
         root.addView(row)
+        root.addView(button("Start bridge in Termux (fallback)") {
+            val msg = TermuxLauncher.startBridge(this)
+            toast(msg ?: "Asked Termux to start the bridge — reconnecting on ports 49376–49379")
+        })
+        root.addView(text("Fallback ports: 49376 → 49377 → 49378 → 49379 (app rotates automatically; bridge binds the first free port on 0.0.0.0).", 11.5f, Color.parseColor("#6E6E78"), false).apply {
+            setPadding(0, dp(6), 0, 0)
+        })
 
         root.addView(section("3 · Termux launch"))
         root.addView(text(
@@ -173,8 +180,16 @@ class MainActivity : Activity() {
         collectJob = scope.launch {
             launch {
                 AgentRepository.connection.collect { conn ->
-                    statusText.text = "Bridge: $conn"
+                    val port = AgentRepository.activePort.value
+                    statusText.text = if (conn == "connected" && port > 0) "Bridge: connected · port $port" else "Bridge: $conn"
                     statusText.setTextColor(Color.parseColor(if (conn == "connected") "#7EE8BC" else "#FFE58A"))
+                }
+            }
+            launch {
+                AgentRepository.activePort.collect { port ->
+                    if (AgentRepository.connection.value == "connected" && port > 0) {
+                        statusText.text = "Bridge: connected · port $port"
+                    }
                 }
             }
             launch {

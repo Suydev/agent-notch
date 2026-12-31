@@ -35,6 +35,33 @@ object TermuxLauncher {
         }
     }
 
+    /** Fallback when the bridge/API is down: ask Termux to start the Ubuntu bridge supervisor. */
+    fun startBridge(context: Context): String? {
+        if (!isInstalled(context)) return "Termux is not installed"
+        if (!hasRunCommandPermission(context)) {
+            openTermux(context)
+            return "Opened Termux — grant “Run commands in Termux environment” to start the bridge automatically"
+        }
+        val script = "cd /root/agent-notch-app/backend && while true; do python3 -m agent_notch >> /root/.local/state/agent-notch/bridge.log 2>&1; sleep 1; done"
+        val intent = Intent("com.termux.RUN_COMMAND").apply {
+            setClassName(TERMUX_PKG, "com.termux.app.RunCommandService")
+            putExtra("com.termux.RUN_COMMAND_PATH", PROOT_DISTRO)
+            putExtra("com.termux.RUN_COMMAND_ARGUMENTS", arrayOf("login", "-d", "ubuntu", "--", "bash", "-lc", script))
+            putExtra("com.termux.RUN_COMMAND_WORKDIR", TERMUX_HOME)
+            putExtra("com.termux.RUN_COMMAND_BACKGROUND", false)
+            putExtra("com.termux.RUN_COMMAND_SESSION_ACTION", "2")
+            putExtra("com.termux.RUN_COMMAND_SHELL_NAME", "agent-notch-bridge")
+            putExtra("com.termux.RUN_COMMAND_SHELL_CREATE_MODE", "always")
+            putExtra("com.termux.RUN_COMMAND_COMMAND_LABEL", "Start Agent Notch bridge")
+        }
+        return try {
+            context.startService(intent)
+            null
+        } catch (e: Exception) {
+            "Could not start the bridge (${e.javaClass.simpleName})"
+        }
+    }
+
     /** Returns null on success, or a user-facing message when we had to fall back. */
     fun launchSession(context: Context, launch: Launch?): String? {
         if (!isInstalled(context)) return "Termux is not installed"

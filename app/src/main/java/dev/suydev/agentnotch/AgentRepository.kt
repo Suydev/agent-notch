@@ -12,8 +12,13 @@ import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
+import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
 import okhttp3.sse.EventSource
 import okhttp3.sse.EventSourceListener
@@ -34,7 +39,9 @@ data class Alert(
 object AgentRepository {
     val snapshot = MutableStateFlow<BridgeSnapshot?>(null)
     val connection = MutableStateFlow("offline")
+    val activePort = MutableStateFlow(0)
     val alerts = MutableSharedFlow<Alert>(extraBufferCapacity = 32)
+    private val backupPorts = listOf(49376, 49377, 49378, 49379)
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var job: Job? = null
@@ -47,9 +54,12 @@ object AgentRepository {
 
     @Volatile
     private var suppressAlerts = true
+    @Volatile
+    private var appContext: Context? = null
 
     fun start(context: Context) {
         val app = context.applicationContext
+        appContext = app
         if (job?.isActive == true) return
         val prefs = AppPrefs(app)
         snapshot.value = prefs.loadSnapshot()
@@ -71,6 +81,7 @@ object AgentRepository {
 
     private suspend fun connectLoop(app: Context) {
         var attempt = 0
+        var portIndex = 0
         while (currentCoroutineContext().isActive) {
             val prefs = AppPrefs(app)
             val token = prefs.token
@@ -79,7 +90,10 @@ object AgentRepository {
                 delay(1500)
                 continue
             }
-            val url = "http://127.0.0.1:${prefs.port}/events"
+            // Primary configured port first, then 3 backup ports; rotate on failure.
+            val ports = (listOf(prefs.port) + backupPorts).distinct().take(4)
+            val port = ports[portIndex % ports.size]
+            val url = "http://127.0.0.1:$port/events"
             val request = Request.Builder()
                 .url(url)
                 .header("Authorization", "Bearer $token")
@@ -91,6 +105,8 @@ object AgentRepository {
             val listener = object : EventSourceListener() {
                 override fun onOpen(eventSource: EventSource, response: Response) {
                     attempt = 0
+                    portIndex = ports.indexOf(port).coerceAtLeast(0)
+                    activePort.value = port
                     connection.value = "connected"
                 }
 
@@ -111,17 +127,50 @@ object AgentRepository {
                 val err = done.await()
                 if (err != null) {
                     connection.value = "reconnecting"
-                    val waitMs = min(30_000L, 1000L shl min(attempt, 5)) + Random.nextLong(0, 400)
+                    portIndex = (portIndex + 1) % ports.size
+                    val waitMs = min(15_000L, 500L shl min(attempt, 4)) + Random.nextLong(0, 300)
                     attempt += 1
                     delay(waitMs)
                 }
             } catch (_: Exception) {
                 connection.value = "reconnecting"
-                delay(1500)
+                portIndex = (portIndex + 1) % ports.size
+                delay(1000)
             } finally {
                 try { eventSource?.cancel() } catch (_: Exception) {}
                 eventSource = null
             }
+        }
+    }
+
+    /** Direct control for OpenCode sessions: action = "interrupt" | "permission" (decision once/always/reject). */
+    fun control(agentId: String, action: String, decision: String = "once", onResult: (Boolean, String?) -> Unit = { _, _ -> }) {
+        val app = appContext ?: return
+        scope.launch {
+            val prefs = AppPrefs(app)
+            val port = activePort.value.takeIf { it > 0 } ?: prefs.port
+            val payload = buildJsonObject {
+                put("agentId", agentId)
+                put("action", action)
+                if (action == "permission") put("decision", decision)
+            }.toString()
+            val request = Request.Builder()
+                .url("http://127.0.0.1:$port/control")
+                .header("Authorization", "Bearer ${prefs.token}")
+                .post(payload.toRequestBody("application/json".toMediaType()))
+                .build()
+            var ok = false
+            var message: String? = null
+            try {
+                client.newCall(request).execute().use { resp ->
+                    ok = resp.isSuccessful
+                    val text = resp.body?.string().orEmpty()
+                    if (!ok) message = if (text.contains("Termux")) "Use Termux to answer Claude Code" else "Control failed (${resp.code})"
+                }
+            } catch (_: Exception) {
+                message = "Bridge unreachable"
+            }
+            withContext(Dispatchers.Main) { onResult(ok, message) }
         }
     }
 

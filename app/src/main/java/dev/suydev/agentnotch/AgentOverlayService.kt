@@ -194,6 +194,16 @@ class AgentOverlayService : Service(), NotchView.Listener {
         closeNotch()
     }
 
+    override fun onControl(agent: Agent, action: String, decision: String) {
+        if (agent.source != "opencode") {
+            Toast.makeText(applicationContext, "Use Termux to answer Claude Code", Toast.LENGTH_SHORT).show()
+            return
+        }
+        AgentRepository.control(agent.id, action, decision) { ok, message ->
+            if (!ok) Toast.makeText(applicationContext, message ?: "Control failed", Toast.LENGTH_SHORT).show()
+        }
+    }
+
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
         view?.requestLayout()

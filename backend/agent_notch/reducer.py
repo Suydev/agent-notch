@@ -69,9 +69,11 @@ class Reducer:
             overall = "waiting"
         elif counts["unviewedDone"] > 0:
             overall = "attention"
-        if self.sources.get("opencode") and self.sources["opencode"].status == "offline":
-            # Source offline is surfaced in sources; tracked agents remain readable.
-            pass
+        # A degraded/offline source (OpenCode API down, Claude hooks/tail broken) is a soft
+        # attention state, never green. Cached agents remain readable.
+        degraded = any(h.status in ("offline", "degraded", "failed") for h in self.sources.values())
+        if overall == "green" and degraded:
+            overall = "attention"
         self.counts = counts
         self.overall = overall
 

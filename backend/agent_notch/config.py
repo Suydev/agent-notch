@@ -22,9 +22,13 @@ def _token(path: Path) -> str:
     return value
 
 
+BACKUP_PORTS = (49376, 49377, 49378, 49379)
+
+
 @dataclass
 class Config:
-    host: str = "127.0.0.1"
+    # 0.0.0.0 so the app (and other devices on the LAN with the token) can reach the bridge.
+    host: str = "0.0.0.0"
     port: int = 49376
     state_dir: Path = Path("/root/.local/state/agent-notch")
     opencode_service: Path = Path("/root/.local/state/opencode/service.json")
@@ -43,7 +47,7 @@ class Config:
     def from_env(cls) -> "Config":
         state = Path(os.environ.get("AGENT_NOTCH_STATE_DIR", "/root/.local/state/agent-notch"))
         return cls(
-            host=os.environ.get("AGENT_NOTCH_HOST", "127.0.0.1"),
+            host=os.environ.get("AGENT_NOTCH_HOST", "0.0.0.0"),
             port=int(os.environ.get("AGENT_NOTCH_PORT", "49376")),
             state_dir=state,
             opencode_service=Path(os.environ.get("AGENT_NOTCH_OPENCODE_SERVICE", "/root/.local/state/opencode/service.json")),
@@ -52,6 +56,11 @@ class Config:
             termux_notify=Path(os.environ.get("AGENT_NOTCH_TERMUX_NOTIFY", "/data/data/com.termux/files/usr/bin/termux-notification")),
             disable_notifications=os.environ.get("AGENT_NOTCH_NO_NOTIFY", "") == "1",
         )
+
+    @property
+    def ports(self) -> list[int]:
+        """Primary port first, then backup ports; 4 candidates total."""
+        return list(dict.fromkeys([self.port, *BACKUP_PORTS]))[:4]
 
     @property
     def app_token(self) -> str:

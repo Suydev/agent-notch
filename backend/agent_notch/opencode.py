@@ -29,6 +29,7 @@ class OpenCodeAdapter:
         self.reasoning_buf: dict[str, str] = {}
         self.text_buf: dict[str, str] = {}
         self.pending_sid: dict[str, str] = {}       # request/form id -> session id
+        self.pending_request: dict[str, str] = {}   # session id -> latest permission request id
         self.tool_call_sid: dict[str, str] = {}     # tool call id -> session id
         self._stop = False
 
@@ -139,6 +140,8 @@ class OpenCodeAdapter:
                         for key in ("id", "requestID", "formID"):
                             if item.get(key):
                                 self.pending_sid[str(item[key])] = str(sid)
+                                if endpoint == "/api/permission/request":
+                                    self.pending_request[str(sid)] = str(item[key])
 
         now = now_ms()
         seen_sids: set[str] = set()
@@ -298,6 +301,7 @@ class OpenCodeAdapter:
             rid = str(data.get("id") or data.get("requestID") or "")
             if rid:
                 self.pending_sid[rid] = sid
+                self.pending_request[sid] = rid
             emit("attention.requested", {
                 "headline": self._short(data.get("title") or data.get("permission") or data.get("message") or "Waiting for your approval"),
                 "detail": self._short(data.get("pattern") or data.get("command") or data.get("description") or data.get("message") or "OpenCode is waiting on you"),
@@ -305,6 +309,8 @@ class OpenCodeAdapter:
         elif etype in ("permission.replied", "permission.rejected"):
             rid = str(data.get("requestID") or data.get("id") or "")
             self.pending_sid.pop(rid, None)
+            if self.pending_request.get(sid) == rid:
+                self.pending_request.pop(sid, None)
             emit("attention.resolved", {})
         elif etype == "form.created":
             fid = str(data.get("id") or (form or {}).get("id") or "")
@@ -329,6 +335,47 @@ class OpenCodeAdapter:
             emit("turn.finished", {"outcome": "failed", "headline": self._short(err or data.get("message") or "Execution failed")})
         elif etype == "session.execution.interrupted":
             emit("turn.finished", {"outcome": "interrupted", "headline": "Interrupted"})
+
+    # ── direct controls (OpenCode only) ───────────────────────────
+    async def _post(self, path: str, payload: dict[str, Any] | None = None) -> int:
+        if self.session is None:
+            self.session = aiohttp.ClientSession()
+        if not self.base and not self._read_service():
+            return 0
+        for attempt in range(2):
+            try:
+                async with self.session.post(self.base + path, json=payload, headers=self._headers(),
+                                             timeout=aiohttp.ClientTimeout(total=10)) as r:
+                    if r.status == 401 and attempt == 0:
+                        self._read_service()
+                        continue
+                    return r.status
+            except Exception:
+                return 0
+        return 0
+
+    async def interrupt(self, sid: str) -> bool:
+        status = await self._post(f"/api/session/{sid}/interrupt")
+        return 200 <= status < 300
+
+    async def reply_permission(self, sid: str, decision: str) -> bool:
+        if decision not in ("once", "always", "reject"):
+            return False
+        rid = self.pending_request.get(sid)
+        if not rid:
+            try:
+                await self.reconcile()
+            except Exception:
+                pass
+            rid = self.pending_request.get(sid)
+        if not rid:
+            return False
+        status = await self._post(f"/api/session/{sid}/permission/{rid}/reply", {"decision": decision})
+        if 200 <= status < 300:
+            self.pending_sid.pop(rid, None)
+            self.pending_request.pop(sid, None)
+            return True
+        return False
 
     async def _sse_loop(self) -> None:
         backoff = 0.5

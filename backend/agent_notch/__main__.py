@@ -49,13 +49,30 @@ async def amain() -> None:
     claude = ClaudeAdapter(config, reducer, apply_event)
     opencode = OpenCodeAdapter(config, reducer, apply_event)
     notifier = Notifier(config, reducer, hub)
-    app = create_app(config, reducer, hub, store, claude, apply_event)
-
-    runner = web.AppRunner(app, access_log=None)
-    await runner.setup()
-    site = web.TCPSite(runner, config.host, config.port)
-    await site.start()
-    log.info("bridge listening on http://%s:%d (state %s)", config.host, config.port, config.state_dir)
+    runner = None
+    bound_port = 0
+    for port in config.ports:
+        app = create_app(config, reducer, hub, store, claude, opencode, apply_event)
+        candidate = web.AppRunner(app, access_log=None)
+        try:
+            await candidate.setup()
+            site = web.TCPSite(candidate, config.host, port)
+            await site.start()
+            runner = candidate
+            bound_port = port
+            break
+        except OSError as exc:
+            log.warning("port %d unavailable (%s); trying backup port", port, exc)
+            try:
+                await candidate.cleanup()
+            except Exception:
+                pass
+    if runner is None:
+        log.error("no free port among %s", config.ports)
+        store.close()
+        return
+    (config.state_dir / "port").write_text(str(bound_port) + "\n")
+    log.info("bridge listening on http://%s:%d (state %s, candidates %s)", config.host, bound_port, config.state_dir, config.ports)
 
     tasks = [
         asyncio.create_task(hub.flush_loop()),

@@ -30,6 +30,7 @@ class NotchView(context: Context) : View(context) {
     interface Listener {
         fun onOpenAgent(agent: Agent)
         fun onCloseNotch()
+        fun onControl(agent: Agent, action: String, decision: String)
     }
 
     var listener: Listener? = null
@@ -61,6 +62,7 @@ class NotchView(context: Context) : View(context) {
     private val opencodeIcon: Drawable? = ContextCompat.getDrawable(context, R.drawable.ic_opencode)
 
     private val rowRects = mutableListOf<Pair<RectF, Agent>>()
+    private val actionRects = mutableListOf<Triple<RectF, String, Agent>>()
     private var listRect = RectF()
     private var closeRect = RectF()
     private var headerRect = RectF()
@@ -360,6 +362,14 @@ class NotchView(context: Context) : View(context) {
 
     private fun handleTap(x: Float, y: Float) {
         if (closeRect.contains(x, y)) { listener?.onCloseNotch(); return }
+        for ((rect, action, agent) in actionRects) {
+            if (rect.contains(x, y)) {
+                performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY)
+                val decision = when (action) { "approve" -> "once"; "deny" -> "reject"; else -> "" }
+                listener?.onControl(agent, if (action == "stop") "interrupt" else "permission", decision)
+                return
+            }
+        }
         for ((rect, agent) in rowRects) {
             if (rect.contains(x, y)) {
                 listener?.onOpenAgent(agent)
@@ -552,7 +562,10 @@ class NotchView(context: Context) : View(context) {
         val waiting = s.agents.count { it.isWaiting }
         val errors = s.agents.count { it.isError }
         val soft = s.agents.count { it.isSoft }
-        val done = s.agents.count { it.state == "done" || it.state == "idle" } - soft
+        val badSources = s.sources.filter { it.value.status !in setOf("connected", "ok", "") }.keys
+        if (errors == 0 && waiting == 0 && soft == 0 && badSources.isNotEmpty()) {
+            return badSources.joinToString(" · ") { if (it == "opencode") "OpenCode" else "Claude" } + " offline"
+        }
         return buildString {
             if (errors > 0) append("$errors error${if (errors > 1) "s" else ""} · ")
             if (waiting > 0) append("$waiting waiting · ")
@@ -618,6 +631,7 @@ class NotchView(context: Context) : View(context) {
         listRect.set(rect.left + dp(10f), rect.top + headerH + dp(2f), rect.right - dp(10f), rect.bottom - dp(10f))
         closeRect.setEmpty()
         rowRects.clear()
+        actionRects.clear()
         val agents = s?.agents ?: emptyList()
         empty = agents.isEmpty()
         if (empty) {
@@ -760,10 +774,36 @@ class NotchView(context: Context) : View(context) {
         setText(10.5f, rowToneTxt, bold)
         val lw = paint.measureText(label)
         val detailX = dx + lw + dp(7f)
-        val avail = rr.right - dp(12f) - detailX
+        // Direct OpenCode controls: Approve/Deny on waiting rows, Stop on active rows.
+        var actionLeft = rr.right - dp(12f)
+        val bh = dp(21f)
+        if (a.source == "opencode" && waiting) {
+            val deny = RectF(rr.right - dp(12f) - dp(40f), statusY - bh / 2f, rr.right - dp(12f), statusY + bh / 2f)
+            drawMiniButton(canvas, deny, "Deny", 0xFFFF453A.toInt())
+            actionRects.add(Triple(deny, "deny", a))
+            val approve = RectF(deny.left - dp(5f) - dp(54f), statusY - bh / 2f, deny.left - dp(5f), statusY + bh / 2f)
+            drawMiniButton(canvas, approve, "Approve", 0xFF30D158.toInt())
+            actionRects.add(Triple(approve, "approve", a))
+            actionLeft = approve.left
+        } else if (a.source == "opencode" && a.isActive && !error) {
+            val stop = RectF(rr.right - dp(12f) - dp(40f), statusY - bh / 2f, rr.right - dp(12f), statusY + bh / 2f)
+            drawMiniButton(canvas, stop, "Stop", 0xFFFF9E94.toInt())
+            actionRects.add(Triple(stop, "stop", a))
+            actionLeft = stop.left
+        }
+        val avail = actionLeft - dp(6f) - detailX
         if (avail > dp(20f)) {
             drawTextAt(canvas, ellipsize(detail, avail, 10.5f, sans), detailX, statusY, 10.5f, 0xFFA1A1AA.toInt(), sans)
         }
+    }
+
+    private fun drawMiniButton(canvas: Canvas, rect: RectF, label: String, tone: Int) {
+        paint.shader = null; paint.style = Paint.Style.FILL
+        paint.color = (tone and 0x00FFFFFF) or 0x26000000
+        canvas.drawRoundRect(rect, rect.height() / 2f, rect.height() / 2f, paint)
+        stroke.color = (tone and 0x00FFFFFF) or 0x66000000; stroke.strokeWidth = dp(1f); stroke.style = Paint.Style.STROKE
+        canvas.drawRoundRect(rect, rect.height() / 2f, rect.height() / 2f, stroke)
+        drawTextAt(canvas, label, rect.centerX(), rect.centerY() - dp(0.5f), 8.5f, tone, bold, Paint.Align.CENTER)
     }
 
     private fun drawSnapHint(canvas: Canvas, w: Float, h: Float, hint: String, tone: Int) {
