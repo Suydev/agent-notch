@@ -821,7 +821,7 @@ class NotchView(context: Context) : View(context) {
         paint.color = if (active) (tone and 0x00FFFFFF) or 0x33000000 else 0x14FFFFFF
         canvas.drawRoundRect(rect, rect.height() / 2f, rect.height() / 2f, paint)
         if (active) {
-            stroke.color = (tone and 0x00FFFFFF) or 0x88000000; stroke.strokeWidth = dp(1f); stroke.style = Paint.Style.STROKE
+            stroke.color = (tone and 0x00FFFFFF) or 0x88000000.toInt(); stroke.strokeWidth = dp(1f); stroke.style = Paint.Style.STROKE
             canvas.drawRoundRect(rect, rect.height() / 2f, rect.height() / 2f, stroke)
         }
         drawTextAt(canvas, label, rect.centerX(), rect.centerY() - dp(0.5f), 9.5f,
